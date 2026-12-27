@@ -39,11 +39,11 @@ take memory from a running VM. A build takes about 560 MiB. It needs 1 GiB: what
 (`MemAvailable` in `/proc/meminfo`) plus what the ZFS cache can give back, since the cache fills the RAM that the guests
 leave. The refusal says both numbers; stop a VM, and try again.
 
-256 MiB of it must be available before the cache gives any back, which it does only once memory is short. On a small
+128 MiB of it must be available before the cache gives any back, which it does only once memory is short. On a small
 host whose cache is full that can be missing. The refusal then says `… KiB needed before the ZFS cache gives back any of
-its … KiB`, with the command that lowers the cache at once (`echo <bytes> > /sys/module/zfs/parameters/zfs_arc_max`):
-run it, wait some five seconds and try again. It holds until the next boot; `arc-max` in `[zfs]` of `system.conf` keeps
-the cache lower for good.
+its … KiB`, with a command that lowers the cache: type it as it is printed and try again. Its second half, `zpool sync
+nvme`, is needed: ZFS takes a new `zfs_arc_max` at once, but shrinks the cache only when a pool is next used. The number
+holds until the next boot; `arc-max` in `[zfs]` of `system.conf` keeps the cache lower for good.
 
 ## tower-config in full
 

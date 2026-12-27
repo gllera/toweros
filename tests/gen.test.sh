@@ -1438,20 +1438,21 @@ arcstats 2200000000 90677 2148000000
 build
 check 'built' eq "$rc" 0
 t build-cache-floor
-# the cache gives back only once memory is short: a quarter of what a build needs is there before that, whatever the
-# cache holds. The refusal names the cache, the way to lower it now, to where MemAvailable is twice that quarter (its
-# size less 2 * 262144 - 262143 KiB, in bytes), and the setting
+# the cache gives back only once memory is short: an eighth of what a build needs is there before that, whatever the
+# cache holds. The refusal names the cache, the setting, and the command that lowers it now, to where MemAvailable is
+# half of what a build needs (its size less 524288 - 131071 KiB, in bytes); its zpool sync makes the cache shrink, which
+# it does only when a pool is next used
 bworld
-meminfo 262143
+meminfo 131071
 arcstats 4000000 90677 3900000
 build
-check 'refused' brefused 'not enough memory for a layer build: 262143 KiB available, 262144 KiB needed before the ZFS cache gives back any of its 3900000 KiB: lower the cache (echo 3827563520 > /sys/module/zfs/parameters/zfs_arc_max), wait a few seconds and try again; \[zfs\] arc-max in system.conf keeps it lower at every boot$'
+check 'refused' brefused 'not enough memory for a layer build: 131071 KiB available, 131072 KiB needed before the ZFS cache gives back any of its 3900000 KiB: lower the cache (echo 3693345792 > /sys/module/zfs/parameters/zfs_arc_max; zpool sync nvme) and try again; \[zfs\] arc-max in system.conf keeps it lower at every boot$'
 meminfo 999
-TW_GEN_MIN_MEM_KB=4000 build
-check 'a quarter of TW_GEN_MIN_MEM_KB' brefused '999 KiB available, 1000 KiB needed before the ZFS cache'
-meminfo 262144
+TW_GEN_MIN_MEM_KB=8000 build
+check 'an eighth of TW_GEN_MIN_MEM_KB' brefused '999 KiB available, 1000 KiB needed before the ZFS cache'
+meminfo 131072
 build
-check 'a quarter there: built' eq "$rc" 0
+check 'an eighth there: built' eq "$rc" 0
 t build-sizes
 # R3's warnings as the build box gives them (lib.sh's layer_sizes): the layer's own size, and the base and the layer
 # as the RAM root; a warning, never a refusal

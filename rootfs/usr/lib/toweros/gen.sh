@@ -121,10 +121,10 @@
 #            its line says so, naming no id ("check build on BASE: the layer builds (no generation is made)"), in place
 #            of "built the layer of GENID on BASE into OUTDIR"
 #   In order: the checks (usage, the base, the site, OUTDIR, then the memory: the base unpacked and layer-build's copy
-#   of it are both in RAM, 562 MiB measured, up to 626 with guests and a bulk write beside it. MemAvailable in
+#   of it are both in RAM, 562 MiB measured, some 630 with a guest and a bulk write beside it. MemAvailable in
 #   $TW_PROC/meminfo plus what the ZFS cache gives back (_gen_arc) is at least TW_GEN_MIN_MEM_KB; MemAvailable alone is
-#   at least a quarter of it, as the cache gives back only once memory is short, and an OOM kill meanwhile would take a
-#   guest: it was measured to begin within 0.35 s, in which a build takes 245 MiB at most); then, in a scratch dir under
+#   at least an eighth of it, as the cache gives back only once memory is short, and an OOM kill meanwhile would take a
+#   guest. None was seen, in a VM of 3 GB, in builds begun with as little as 57 MiB); then, in a scratch dir under
 #   TW_SCRATCH, removed on every exit (HUP, INT, QUIT and TERM included: they end the build with 129, 130, 131 or
 #   143, a QUIT once layer-build has ended, as a new busybox sh ignores it): the site copied (gen_site_copy), the
 #   base's rootfs.cpio.zst unpacked; when the base is not the running one (lib.sh's gen_base of booted_id; no id read,
@@ -724,13 +724,14 @@ gen_build() (
 	mem=$(awk '$1 == "MemAvailable:" { print $2; exit }' "$TW_PROC/meminfo" 2> /dev/null)
 	case $mem in '' | *[!0-9]*) _gen_refuse "cannot read MemAvailable in $TW_PROC/meminfo" ;; esac
 	arc=$(_gen_arc)
-	arcz=${arc#* } arc=${arc% *} now=$((min / 4))
+	arcz=${arc#* } arc=${arc% *} now=$((min / 8))
 	w="$mem KiB available"
 	[ "$arc" -eq 0 ] || w="$w and $arc KiB the ZFS cache can give back"
 	[ $((mem + arc)) -ge "$min" ] || _gen_refuse "not enough memory for a layer build: $w, $min KiB needed"
-	# the cache lowered by what makes MemAvailable twice the quarter: above its own floor, as arc is min less mem or more
+	# the cache lowered to where MemAvailable is half of min: above its own floor, as arc is min less mem or more. ZFS
+	# takes the number at once, but shrinks the cache only when a pool next asks it for memory: hence the zpool sync
 	[ "$mem" -ge "$now" ] ||
-		_gen_refuse "not enough memory for a layer build: $mem KiB available, $now KiB needed before the ZFS cache gives back any of its $arc KiB: lower the cache (echo $(((arcz + mem - 2 * now) * 1024)) > /sys/module/zfs/parameters/zfs_arc_max), wait a few seconds and try again; [zfs] arc-max in system.conf keeps it lower at every boot"
+		_gen_refuse "not enough memory for a layer build: $mem KiB available, $now KiB needed before the ZFS cache gives back any of its $arc KiB: lower the cache (echo $(((arcz + mem - min / 2) * 1024)) > /sys/module/zfs/parameters/zfs_arc_max; zpool sync nvme) and try again; [zfs] arc-max in system.conf keeps it lower at every boot"
 
 	_gen_scratch gen-build || _gen_fail "cannot make a scratch dir under $_gs_r"
 	r=$s/root
