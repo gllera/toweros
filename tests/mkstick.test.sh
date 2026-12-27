@@ -251,6 +251,19 @@ ln -s site "$T/work/sitelink"
 mk -o "$IMG" --efi "$T/work/efi" -s 64M --site "$T/work/sitelink" "$V/$A"
 check "--site itself a link: exit 1" [ "$(rc)" = 1 ]
 
+t site-name-refused
+# a name the builder's mtools cannot write, or writes as another: the failure names the file (what no FAT holds, the
+# layer's checks refuse first)
+setup
+for n in con é 'a:b' x.; do
+	rm -rf "$T/work/site"; mksite "$T/work/site"
+	echo x > "$T/work/site/hosts/$n"
+	mk -o "$IMG" --efi "$T/work/efi" -s 64M --site "$T/work/site" "$V/$A"
+	check "a site file named $n: exit 1" [ "$(rc)" = 1 ]
+	check "... naming it" grep -qF "site/hosts/$n: " "$T/out"
+	check "... and no image is left" not [ -e "$IMG" ]
+done
+
 t gen-manifest-unlisted
 setup
 mkgen "$T/work/g/$G" "$A"

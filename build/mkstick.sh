@@ -83,6 +83,16 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# site_lost: the first of site/'s names that the image lacks, " site/F: …" (mtools cannot write every name, con say, and
+# writes some as another); nothing when it has them all
+site_lost() {
+	[ -n "$site" ] || return 0
+	mkdir -p "$tmp/names" && mcopy -s -n -i "$out@@$OFF" ::/site "$tmp/names/" > /dev/null 2>&1
+	(cd "$S" && find site) | LC_ALL=C sort | while IFS= read -r f; do
+		[ -e "$tmp/names/$f" ] ||
+			{ echo " $f: not in the image by that name: rename it, or, if the image is full, give a larger -s"; break; }
+	done
+}
 # the image is only ever ours: an old OUT is replaced, and removed on any failure
 rm -f "$out"
 
@@ -176,7 +186,7 @@ sec=$(sfdisk -d "$out" 2> /dev/null | sed -n 's/.*size= *\([0-9]*\),.*/\1/p')
 mkfs.vfat -F 32 -n TOWEROS --invariant --offset 2048 "$out" $((sec / 2)) > /dev/null || die "mkfs.vfat failed"
 export MTOOLS_SKIP_CHECK=1
 # shellcheck disable=SC2086
-mcopy -s -m -i "$out@@$OFF" $tops ::/ || die "mcopy failed"
+mcopy -s -m -i "$out@@$OFF" $tops ::/ || die "mcopy failed:$(site_lost)"
 
 # ---------------------------------------------------------------- read-back verification (by content)
 rb=$tmp/rb
@@ -201,7 +211,7 @@ for d in $gids; do
 	cmp -s "$rb/gen/$d/base" "$S/gen/$d/base" || bad="$bad gen/$d/base"
 done
 [ -z "$gids" ] || [ "$(ls "$rb/gen" | sort)" = "$(ls "$S/gen" | sort)" ] || bad="$bad gen(set)"
-if [ -n "$site" ]; then diff -r "$S/site" "$rb/site" > /dev/null 2>&1 || bad="$bad site/"; fi
+if [ -n "$site" ]; then diff -r "$S/site" "$rb/site" > /dev/null 2>&1 || { l=$(site_lost); bad="$bad${l:- site/}"; }; fi
 if [ -n "$seed" ]; then
 	[ "$(ls -A "$rb/seed" | sort)" = "$(ls -A "$S/seed" | sort)" ] || bad="$bad seed(set)"
 	for f in $SEED_FILES; do cmp -s "$S/seed/$f" "$rb/seed/$f" || bad="$bad seed/$f"; done
