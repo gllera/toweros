@@ -976,6 +976,25 @@ for bk in no-other oneshot-unwritten hold; do
 	[ "$bk" != oneshot-unwritten ] || rmdir "$(efivar_path LoaderEntryOneShot)"
 done
 
+# a cut counting rename leaves two counted names: sd-boot boots the first in its order (more tries left, then fewer done),
+# its rename onto the other is refused at every boot, and it sets no LoaderBootCountPath
+for l in "$N+3.conf $N+2-1.conf" "$N+2-1.conf $N+1-2.conf" "$N+1-2.conf $N+0-3.conf" "$N+10.conf $N+9-1.conf" \
+	"$N+2-1.conf $N+2-2.conf"; do
+	t "two-counted-names[$l]"
+	unrenamed_world
+	rm -f "$E/$N+3.conf"
+	for f in $l; do fx_entry "$f"; done
+	run_early
+	check 'ok' early_is ok
+	check 'the trial file: the one sd-boot booted' eq "$(cat "$TW_RUN/toweros/trial" 2> /dev/null)" "${l%% *}"
+	check 'marked unrenamed for bless and the backstop' test -e "$TW_RUN/toweros/trial.unrenamed"
+	check 'the deadline armed' test -e "$TW_RUN/toweros/backstop.trial"
+	check 'counted' fails_are "1.$N"
+	for i in 2 3 4; do next_boot; run_early; done
+	check 'the fourth boot in a row: OneShot P' oneshot_is "$P.conf"
+	check '...hard reboot' hard_rebooted
+done
+
 # sd-boot reports a rename (LoaderBootCountPath) that never reached the stick, which still holds the old name: its count
 # is worth nothing, so the trial is an unrenamed one
 lost_world() { # FILE…: the entry files of N on the stick, sd-boot saying N+2-1.conf; P blessed
@@ -1252,6 +1271,10 @@ fx_efivar_list LoaderEntries "$N.conf" "$P.conf"
 run_early
 check 'no trial' test ! -e "$TW_RUN/toweros/trial"
 check 'no backstop.trial' test ! -e "$TW_RUN/toweros/backstop.trial"
+fx_entry "$N+2-1.conf"
+next_boot
+run_early
+check 'two counted names beside it: still none' test ! -e "$TW_RUN/toweros/trial"
 
 # ================================================================ pins (R14)
 t pin-on-trial

@@ -287,12 +287,16 @@ STICK_OK=1
 id=$(booted_id)
 
 # ---------------------------------------------------------------- 7. unrenamed trial (E29)
-# the id's one entry has a counter that sd-boot did not count down: its rename failed (no LoaderBootCountPath), or it
-# said it renamed the entry to a file the stick does not hold (the rename never reached the medium: a stick that drops
-# its writes), and every boot would find that same counter again (R201). With no entry of the id there, a counter-less
-# one, or several (a twin, a cut rename's two names), a counted trial stays one: bless's R18 leaves it to the backstop
+# the id has no counter-less entry, and sd-boot did not count its counter down: its rename failed (no
+# LoaderBootCountPath), or it said it renamed the entry to a file the stick does not hold (the rename never reached the
+# medium: a stick that drops its writes), and every boot would find that same counter again (R201). A cut counting rename
+# leaves two counted names, and sd-boot's rename of the one onto the other fails at every boot: with no
+# LoaderBootCountPath the trial is the name it booted, the first in its order (more tries left, then fewer done). With no
+# entry of the id there, a counter-less one, or several, a counted trial stays one: bless's R18 leaves it to the backstop
 if [ -n "$id" ] && { [ -z "$TRIAL" ] || { [ "$tid" = "$id" ] && [ ! -e "$TW_STICK/loader/entries/$f" ]; }; }; then
 	files=$(entry_files "$id")
+	[ -n "$TRIAL" ] || files=$(printf '%s\n' "$files" | sed 's/^.*+\([0-9]*\)-*\([0-9]*\)\.conf$/\1 0\2 &/' |
+		sort -k1,1nr -k2,2n | sed -n '1s/.* //p')
 	if [ "$(printf '%s\n' "$files" | grep -c .)" = 1 ] && entry_parse "$files" && [ -n "$E_LEFT" ] &&
 		[ ! -e "$TW_STICK/loader/entries/$id.conf" ]; then
 		why='sd-boot set no LoaderBootCountPath (rename failed)'

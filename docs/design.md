@@ -386,9 +386,9 @@ existing result is printed, exit 0/1, nothing touched.
    `alias` line that applies to it, a pattern's too, in any `modprobe.d` file, read as kmod 34 reads it (modules.sh's
    `modprobe_lines`), and a name there they cannot read as a file; `opt_refused` one on an entry's command line.
 5. **Stick:** 60 × `stick_find`, 1 s apart; rc 2 → `stick-ambiguous`; none → `stick` (§2.8). 6. Mount (→ `stick-mount`).
-7. **Unrenamed trial:** the booted id's only entry has a counter, no `<id>.conf`, and sd-boot's rename failed [E29] or
-   never reached the stick (`LoaderBootCountPath` names a file not there, R201). A trial, `/run/toweros/trial` the name
-   on the stick, plus `trial.unrenamed` (§3.3, §3.6). Any other counted file missing stays bless's (§3.6).
+7. **Unrenamed trial:** the booted id has no `<id>.conf`, and sd-boot's rename failed [E29] (no `LoaderBootCountPath`;
+   of a cut rename's two names, the one it booted, R210) or never reached the stick (its file is not there, R201):
+   `/run/toweros/trial` the name on the stick, plus `trial.unrenamed` (§3.3, §3.6). Else a missing file is bless's.
 8. A trial with no other blessed entry: `backstop.disarm`.
 9. `LoaderEntryDefault`/`Preferred` naming no blessed entry are deleted ([E29]).
 9b. **An unrenamed trial's boots** (R201) count in `TowerOSEarlyFails` (`tw_early_count`), each once, after step 7's
