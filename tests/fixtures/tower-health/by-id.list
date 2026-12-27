@@ -1,0 +1,27 @@
+# name target — built into symlinks <name> -> ../dev/<target> by tests/tower-health.test.sh
+# a made-up host's listing (two 16T disks, three NVMe drives, a boot stick; models, serials, WWNs and EUIs invented)
+ata-Example_HDD_16TB_EXAMPLEHDD01 sda
+ata-Example_HDD_16TB_EXAMPLEHDD01-part1 sda1
+ata-Example_HDD_16TB_EXAMPLEHDD02 sdb
+ata-Example_HDD_16TB_EXAMPLEHDD02-part1 sdb1
+nvme-Example_NVMe_SSD_2TB_EXAMPLENVME01 nvme0n1
+nvme-Example_NVMe_SSD_2TB_EXAMPLENVME01-part1 nvme0n1p1
+nvme-Example_NVMe_SSD_2TB_EXAMPLENVME02 nvme1n1
+nvme-Example_NVMe_SSD_2TB_EXAMPLENVME02-part1 nvme1n1p1
+nvme-Example_NVMe_SSD_2TB_EXAMPLENVME03 nvme2n1
+nvme-Example_NVMe_SSD_2TB_EXAMPLENVME03-part1 nvme2n1p1
+nvme-eui.00000000000000e1 nvme0n1
+nvme-eui.00000000000000e1-part1 nvme0n1p1
+nvme-eui.00000000000000e2 nvme1n1
+nvme-eui.00000000000000e2-part1 nvme1n1p1
+nvme-eui.00000000000000e3 nvme2n1
+nvme-eui.00000000000000e3-part1 nvme2n1p1
+usb-Example_USB_Stick_EXAMPLESTICK01-0:0 sdc
+usb-Example_USB_Stick_EXAMPLESTICK01-0:0-part1 sdc1
+wwn-0x5000000000000001 sda
+wwn-0x5000000000000001-part1 sda1
+wwn-0x5000000000000002 sdb
+wwn-0x5000000000000002-part1 sdb1
+# the names newer udev adds: a namespace alias and an nvme-nvme.<vid>-<serial>-<model>-<nsid> name, of nvme0n1/nvme2n1
+nvme-Example_NVMe_SSD_2TB_EXAMPLENVME01_1 nvme0n1
+nvme-nvme.1b36-4558414d504c454e564d453033-4578616d706c65204e564d652053534420325442-00000001 nvme2n1

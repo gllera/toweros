@@ -1,0 +1,7 @@
+[    0.000000] Linux version 6.18.66-0-lts (buildozer@build-3-24-x86_64) (gcc (Alpine 15.2.0) 15.2.0, GNU ld (GNU Binutils) 2.45.1) #1-Alpine SMP PREEMPT_DYNAMIC 2026-11-20 09:04:39
+[    0.412345] MCE: In-kernel MCE decoding enabled.
+[    1.000000] usb 1-1: new high-speed USB device number 2 using xhci_hcd
+[ 1234.500000] mce: [Hardware Error]: Machine check events logged
+[ 1234.600000] mce: [Hardware Error]: CPU 3: Machine Check: 0 Bank 5: be00000000800400
+[ 2000.000000] Machine Check Exception: 5 Bank 1: b200000000070005
+[ 2001.000000] EDAC MC0: 1 CE memory read error on CPU_SrcID#0_MC#0_Chan#0_DIMM#0

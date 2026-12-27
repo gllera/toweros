@@ -1,0 +1,11 @@
+# towerOS sshd_config, written fresh (design §3.15). Keys only. Root is locked out until the site's layer
+# gives it [user root] keys: then ListenAddress, AllowUsers root and PermitRootLogin prohibit-password (R171).
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+# `local` allows exactly the ssh -L VNC tunnel.
+AllowTcpForwarding local
+# OpenSSH configures no subsystem by default; sftp and OpenSSH 9+ scp (tower-update's input path) need it.
+Subsystem sftp internal-sftp
+AuthorizedKeysFile .ssh/authorized_keys
+X11Forwarding no

@@ -1,0 +1,265 @@
+#!/bin/sh
+# /usr/libexec/toweros/layer-build: builds a site's layer (R171): copies a base root, applies a site to the copy,
+# and writes what the site changed as a deterministic cpio and its manifest. POSIX sh (BusyBox ash, dash).
+#
+# layer-build --base-root DIR --site DIR --out DIR --epoch N --id GENID
+#   --base-root DIR  the base image's unpacked root (read only; it holds etc/toweros-manifest with TOWEROS_ID, and
+#                    every module's packages and [fetch] files: the build lays them all into the base)
+#   --site DIR       the site source: system.conf, rootfs/ (laid over the root like an overlay), perms ("MODE PATH"),
+#                    modules/ (the site's own modules), checks.sh (the site's checks, sourced by mod_checks with
+#                    label "site"). A link in a site source is refused: it would not survive the copy to
+#                    etc/toweros/site/ faithfully. Empty dirs are copied and listed in the manifest, but only
+#                    regular files go into the site hash. The modes of the site's own files are ignored (its
+#                    rootfs/, its modules' files/, the copy in etc/toweros/site/): each is laid 0644 and each dir
+#                    made 0755, 0:0, and perms (the site's, a module's) sets the rest, since the stick's FAT keeps
+#                    no modes and a host must build the build box's bytes. An upstream module's keep their exec bit.
+#   --out DIR        gets layer.cpio.zst and layer.manifest
+#   --epoch N        every mtime in the layer, and the manifest's epoch line: image.sh passes SOURCE_DATE_EPOCH and
+#                    records it as the base manifest's TOWEROS_EPOCH, which a host build passes (the same bytes)
+#   --id GENID       the generation's id (toweros-YYYYMMDD.N): the layer's etc/toweros-manifest, the running
+#                    system's, says it (TOWEROS_ID) and the base's id beside it (TOWEROS_BASE): layer_toweros_manifest
+# The steps: parse and validate system.conf (the schema, then every enabled module's options; an unknown module
+# is refused first, with its own line) -> each enabled module's packages are in the base's apk db (no apk runs, no
+# network: layer_need_packages) -> copy the base root -> built-in sections -> each module ->
+# the site's rootfs/ and perms -> state-skel -> the site source into etc/toweros/site/ -> the generation's
+# etc/toweros-manifest (GENID, the base's id, the layer's features, beszel pin and site digest over the base's lines),
+# a path of the layer like any other -> the checks (layer_checks, every module's, the site's with M=the site dir and no
+# options; every failure is counted) -> layer_diff (a layer that changes /lib/modules/ is refused: the bootstrap
+# modules are the base's, which check.sh holds to the modloop) -> the manifest, its in-layer copy (etc/toweros/layer.manifest, which
+# lists every path but itself) and the cpio, written to OUT/.tmp and renamed into OUT at the very end. Same inputs,
+# same bytes.
+# Exit 0 done; 2 refused or a check failed (OUT untouched; every line starts "layer: ", "check: " or is the
+# parser's "sysconf: ..." / "system.conf: ..." line); 1 a step failed (a copy, a write; OUT/.tmp removed).
+# Environment (defaults): TW_SCRATCH (${TMPDIR:-/tmp}) where the base copy and all scratch live, removed on every
+# exit; TW_SHARE (/usr/share/toweros) the schema and the upstream modules/; TW_LIBDIR (/usr/lib/toweros) the
+# libraries and sysconf.awk; TW_SETSID (setsid) as modules.sh; TW_FETCH_SKIP as layer-checks.sh. Needs root (chown,
+# chroot).
+# Precondition (modules.sh's reaper): PID 1 reaps orphans. image.sh, PID 1 of its container, calls layer-build as a
+# plain command, so it waits on it and reaps every orphan a render.sh leaves meanwhile; never call it inside $(…) or
+# a pipeline whose shell is PID 1.
+# The manifest, one record per line:
+#   # towerOS layer manifest / base ID / site SHA256 / epoch N / cmdline WORDS /
+#   fetch NAME VERSION TO SHA256 EXTRACT-SHA256|- (an enabled module's pin, which the base carries) /
+#   service RUNLEVEL SERVICE / restart MODULE SERVICE PATH / restart-full MODULE SERVICE PATH / boot-only PATH /
+#   path TYPE MODE UID:GID SHA256|TARGET|- PATH
+# The service and restart records are each enabled module's (modules.sh's mod_records): per [service], restart for
+# each restart-on path (a live switch reloads the service when its init script offers a reload, else restarts it),
+# then restart-full for what its start reads, a full restart: etc/init.d/SERVICE, and each etc/conf.d/ file
+# openrc-run.sh may source at its start (SERVICE and SERVICE.*, any runlevel's, and for a dotted SERVICE, B.X, B and
+# B.* too) when its files/ lays it or the staged root holds it, however it got there (a render.sh's write, the site's
+# rootfs/, the base) and whether the layer carries it or not (a switch acts on a record only when it writes it); not a
+# [fetch]'s `to` (the base lays it, and no layer differs there, mod_pins_check; only a new base changes it); no
+# restart-full for a service a live switch never restarts, or for sshd (only ever reloaded); each PATH once per
+# SERVICE and word.
+# A boot-only record names each path of the layer that only the boot reads, so a live switch that writes it refuses
+# ("takes a reboot"), each read by a reader that is never restarted live (as the image's own tools read them).
+# switch.sh's sw_classify adds refusals of its own, which this pattern need not hold: a never-live service's
+# etc/conf.d/ and etc/init.d/ files (its _SW_NEVER) and etc/libvirt/; the boot machinery's services below are such
+# services too, kept here as well (each list is whole on its own). This pattern holds:
+#   etc/network/ (networking); udevd's rules.d (etc/, usr/lib/, usr/local/lib/), etc/udev/udev.conf and hwdb.bin
+#   (etc/udev/, usr/lib/udev/): udevd applies them to a device as it is added, so a device present at boot keeps
+#   what the boot's rules gave it (a device added later, a zvol or a tap, would meet the new rules, but the switch
+#   cannot tell which of them a file is for, so it refuses: fails closed; hwdb.d is read only by udevadm hwdb
+#   --update, which nothing runs); the modprobe.d dirs kmod 34 reads (etc/, lib/, usr/lib/, usr/local/lib/: a
+#   loaded module keeps its options), each dir's own path too (kmod reads a file there as a config file; the base's
+#   policy refuses one, layer-checks.sh); lib/firmware/ (the kernel's loader reads firmware when a driver probes: at
+#   boot, or later for a hot-plugged device or a module loaded later; networking is never restarted; the image's /lib
+#   is a directory of its own, not a link to usr/lib, and no entry sets a firmware_class.path, lib.sh's opt_refused
+#   refusing the word, so usr/lib/firmware/ has no reader and stays live); etc/modules and the modules-load.d dirs
+#   (etc/, lib/, usr/lib/: the modules service's); etc/localtime and etc/timezone (the time zone: a running process
+#   keeps the one it read); etc/fstab (localmount); etc/toweros/host.conf (bless); etc/inittab;
+#   usr/share/toweros/bootstrap-modules (toweros-early); the init scripts and conf.d files of the boot machinery's
+#   services, toweros-early, toweros-bless, watchdog, zfs-import, zfs-import-hdd, tower-state and networking, each
+#   as NAME and NAME.anything (OpenRC's openrc-run.sh sources conf.d/NAME.RUNLEVEL in place of conf.d/NAME, and an
+#   init.d/NAME.X is NAME multiplexed), and the programs the boot machinery runs (usr/libexec/toweros/early, bless,
+#   backstop and import-hdd: nothing else runs them); etc/rc.conf and etc/rc.conf.d/ (OpenRC sources rc.conf, then
+#   rc.conf.d/*.conf, in init.sh, openrc-run.sh and gendepends.sh: the cgroups service reads its cgroup keys at boot
+#   alone); etc/zfs/vdev_id.conf (udev's vdev_id helper reads it as a device is added: udev's rules' class, fail
+#   closed).
+# Not boot-only: the sysctl files (the switch's sysctl effect applies every file the sysctl service reads, in its
+# order) and etc/toweros/pools (nothing reads it at run time).
+
+umask 022
+LC_ALL=C
+export LC_ALL
+
+die() { echo "$1" >&2; exit "${2:-2}"; }
+USAGE="layer: usage: layer-build --base-root DIR --site DIR --out DIR --epoch N --id GENID"
+
+TW_SCRATCH=${TW_SCRATCH:-${TMPDIR:-/tmp}}
+TW_SHARE=${TW_SHARE:-/usr/share/toweros}
+TW_LIBDIR=${TW_LIBDIR:-/usr/lib/toweros}
+TW_SYSCONF_AWK=${TW_SYSCONF_AWK:-$TW_LIBDIR/sysconf.awk}
+export TW_SYSCONF_AWK
+
+BASE='' SITE='' OUT='' EPOCH='' GENID=''
+while [ $# -gt 0 ]; do
+	case $1 in
+	--base-root | --site | --out | --epoch | --id)
+		[ $# -ge 2 ] || die "layer: $1 needs a value"
+		case $1 in
+		--base-root) BASE=$2 ;; --site) SITE=$2 ;; --out) OUT=$2 ;; --epoch) EPOCH=$2 ;; --id) GENID=$2 ;;
+		esac
+		shift 2
+		;;
+	*) die "$USAGE" ;;
+	esac
+done
+[ -n "$BASE" ] && [ -n "$SITE" ] && [ -n "$OUT" ] && [ -n "$EPOCH" ] && [ -n "$GENID" ] || die "$USAGE"
+case $EPOCH in *[!0-9]* | "") die "layer: --epoch: '$EPOCH' is not a number of seconds" ;; esac
+# lib.sh's _tw_is_id: the id lands in a manifest that is sourced (`. /etc/toweros-manifest`)
+id_ok=0
+case $GENID in
+toweros-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].[0-9]*)
+	case ${GENID#toweros-????????.} in *[!0-9]*) ;; *) id_ok=1 ;; esac
+	;;
+esac
+[ "$id_ok" -eq 1 ] || die "layer: --id: '$GENID' is not an id (toweros-YYYYMMDD.N)"
+[ -d "$BASE" ] || die "layer: --base-root: $BASE is not a directory"
+[ -d "$SITE" ] || die "layer: --site: $SITE is not a directory"
+[ "$(id -u)" -eq 0 ] || die "layer: run as root (it chowns and chroots)"
+BASE=$(cd "$BASE" && pwd) && SITE=$(cd "$SITE" && pwd) || die "layer: cannot resolve a path" 1
+case $OUT in /*) ;; *) OUT=$(pwd)/$OUT ;; esac
+[ ! -e "$OUT" ] || [ -d "$OUT" ] || die "layer: --out: $OUT is not a directory"
+
+for _f in lib site sections modules layer layer-checks; do
+	[ -f "$TW_LIBDIR/$_f.sh" ] || die "layer: $TW_LIBDIR/$_f.sh: no such file" 1
+	# shellcheck disable=SC1090
+	. "$TW_LIBDIR/$_f.sh"
+done
+[ -f "$TW_SHARE/system.schema" ] || die "layer: $TW_SHARE/system.schema: no such file" 1
+
+S=$(mktemp -d "$TW_SCRATCH/layer-build.XXXXXX") || die "layer: cannot make scratch under $TW_SCRATCH" 1
+TMPMADE=0
+cleanup() { rm -rf "$S"; [ "$TMPMADE" -eq 0 ] || rm -rf "$OUT/.tmp"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# TW_TMP_ROOT: the libraries' own scratch lives under ours too
+TW_TMP_ROOT=$S
+export TW_TMP_ROOT
+ROOT=$S/root
+RECS=$S/recs
+MODLST=$S/mods
+mkdir "$S/t" || die "layer: cannot make scratch" 1
+
+# ---------------------------------------------------------------------------------- the site's system.conf
+sc_parse "$SITE/system.conf" > "$RECS" || exit 2
+MODS="$TW_SHARE/modules
+$SITE/modules"
+mod_resolve "$RECS" "$MODS" > "$MODLST" || exit 2
+mod_decls "$TW_SHARE/system.schema" "$MODLST" > "$S/decls" || exit 2
+sc_validate "$RECS" "$S/decls" "system.conf" || exit 2
+
+base_id=$(sed -n 's/^TOWEROS_ID=//p' "$BASE/etc/toweros-manifest" 2> /dev/null | head -n 1)
+[ -n "$base_id" ] || die "layer: the base has no TOWEROS_ID in etc/toweros-manifest"
+link=$(find "$SITE" -type l -print | head -n 1)
+[ -z "$link" ] || die "layer: $SITE: a link in the site source ($link); the copy in the layer would not keep it"
+
+# ---------------------------------------------------------------------------------- the packages, the base's
+# every enabled module's, each module's missing ones on one line, before the base is copied
+need=0
+while IFS="$(printf '\t')" read -r mname mdir; do
+	[ -n "$mname" ] || continue
+	printf '%s\t%s\n' "$mname" "$mdir" > "$S/one"
+	pkgs=$(mod_packages "$S/one") || exit 2
+	# one word per package, never a glob: `add = sam*` would match the working directory's files (layer-build sets no
+	# -f elsewhere)
+	set -f
+	# shellcheck disable=SC2086
+	layer_need_packages "$BASE" "$mname" $pkgs || need=2
+	set +f
+done < "$MODLST"
+[ "$need" -eq 0 ] || exit 2
+
+# ---------------------------------------------------------------------------------- the staged root
+mkdir "$ROOT" && cp -a "$BASE/." "$ROOT/" || die "layer: cannot copy the base root" 1
+[ ! -e "$ROOT/etc/toweros/layer.manifest" ] || die "layer: the base already has etc/toweros/layer.manifest"
+render_sections "$RECS" "$ROOT" || exit $?
+
+while IFS="$(printf '\t')" read -r mname mdir; do
+	[ -n "$mname" ] || continue
+	modes='exec'
+	[ "$mdir" != "$SITE/modules/$mname" ] || modes=plain
+	mod_apply "$RECS" "$mname" "$mdir" "$ROOT" "$EPOCH" "$modes"
+	rc=$?
+	[ "$rc" -eq 0 ] || exit "$rc"
+done < "$MODLST"
+
+_mod_lay "$SITE/rootfs" "$ROOT" "" "$S/t" plain || exit $?
+_mod_perms "$SITE" "$ROOT" || exit $?
+state_files "$ROOT" || exit $?
+_mod_lay "$SITE" "$ROOT" etc/toweros/site "$S/t" plain || exit $?
+
+# ---------------------------------------------------------------------------------- the generation's manifest
+# the layer manifest's records before its paths (HEAD), then the running system's etc/toweros-manifest from the base's
+# and them: written last into the root, so no site file or module replaces it, and before the checks and the diff,
+# which see it as any other path of the layer
+(cd "$SITE" && find . -type f -exec sha256sum {} + | sed 's|  \./|  |' | LC_ALL=C sort | sha256sum | cut -d' ' -f1) > "$S/sitehash" ||
+	die "layer: cannot hash the site source" 1
+cmdline=$(sc_one "$RECS" kernel - cmdline)
+{
+	echo "# towerOS layer manifest"
+	echo "base $base_id"
+	echo "site $(cat "$S/sitehash")"
+	echo "epoch $EPOCH"
+	echo "cmdline $cmdline"
+	while IFS="$(printf '\t')" read -r mname mdir; do
+		[ -n "$mname" ] || continue
+		mod_records "$mname" "$mdir" "$ROOT" || exit 2
+	done < "$MODLST"
+} > "$S/head" || exit $?
+layer_toweros_manifest "$BASE/etc/toweros-manifest" "$GENID" "$ROOT/etc/toweros-features" "$S/head" > "$S/osman" ||
+	die "layer: cannot write the generation's etc/toweros-manifest" 1
+_mod_write "$S/osman" "$ROOT" etc/toweros-manifest 0644 || exit $?
+
+# ---------------------------------------------------------------------------------- the checks
+layer_run_checks "$RECS" "$ROOT" "$MODLST" "$SITE"
+fails=$?
+[ "$fails" -eq 0 ] || { echo "layer: $fails check(s) failed" >&2; exit 2; }
+
+# ---------------------------------------------------------------------------------- the diff and the manifest
+layer_diff "$BASE" "$ROOT" > "$S/diff" || exit $?
+# the bootstrap modules are the base's: build/check.sh class 3 holds the root's to the modloop's closure, which no
+# host build has, so no layer changes them
+lm=$(sed -n 's|^[^ ]* [^ ]* [^ ]* [^ ]* \(lib/modules/.*\)$|\1|p' "$S/diff" | head -n 1)
+[ -z "$lm" ] || {
+	echo "check: FAIL layer: /$lm: a layer never changes /lib/modules/ (the bootstrap modules are the base's)"
+	echo "layer: 1 check(s) failed" >&2
+	exit 2
+}
+# the boot-only paths (the header's list), one ERE per reader: networking; udevd's rules, udev.conf and hwdb.bin;
+# kmod's modprobe.d dirs and their own paths; the kernel's firmware dir; the modules service's lists; the time zone;
+# localmount's fstab; bless's host facts; inittab; early's bootstrap modules; the boot machinery's init scripts and
+# conf.d files (NAME and NAME.anything) and programs; rc.conf and rc.conf.d; vdev_id.conf
+BOOT_ONLY='etc/network/.|etc/udev/(rules\.d/.|udev\.conf$|hwdb\.bin$)'
+BOOT_ONLY="$BOOT_ONLY|usr/(local/)?lib/udev/rules\.d/.|usr/lib/udev/hwdb\.bin$"
+BOOT_ONLY="$BOOT_ONLY|(etc|(usr/(local/)?)?lib)/modprobe\.d(/.|$)"
+BOOT_ONLY="$BOOT_ONLY|etc/modules$|(etc|(usr/)?lib)/modules-load\.d/."
+BOOT_ONLY="$BOOT_ONLY|lib/firmware/."
+BOOT_ONLY="$BOOT_ONLY|etc/localtime$|etc/timezone$|etc/fstab$|etc/toweros/host\.conf$|etc/inittab$"
+BOOT_ONLY="$BOOT_ONLY|usr/share/toweros/bootstrap-modules$"
+BOOT_ONLY="$BOOT_ONLY|etc/(conf|init)\.d/(toweros-early|toweros-bless|watchdog|zfs-import|zfs-import-hdd|tower-state"
+BOOT_ONLY="$BOOT_ONLY|networking)(\..*)?$|usr/libexec/toweros/(early|bless|backstop|import-hdd)$"
+BOOT_ONLY="$BOOT_ONLY|etc/rc\.conf$|etc/rc\.conf\.d/.|etc/zfs/vdev_id\.conf$"
+{
+	cat "$S/head"
+	sed 's/^[^ ]* [^ ]* [^ ]* [^ ]* //' "$S/diff" | grep -E "^($BOOT_ONLY)" | sed 's/^/boot-only /'
+	sed 's/^/path /' "$S/diff"
+} > "$S/manifest" || exit $?
+
+# the in-layer copy, then the list the cpio is made from: the diff plus the manifest's own line
+_mod_write "$S/manifest" "$ROOT" etc/toweros/layer.manifest 0644 || exit $?
+msha=$(sha256sum "$S/manifest" | cut -d' ' -f1)
+{
+	cat "$S/diff"
+	echo "f 0644 0:0 $msha etc/toweros/layer.manifest"
+} > "$S/list"
+
+mkdir -p "$OUT/.tmp" && TMPMADE=1 || die "layer: cannot make $OUT/.tmp" 1
+rm -f "$OUT/.tmp/layer.manifest" "$OUT/.tmp/layer.cpio.zst"
+cp "$S/manifest" "$OUT/.tmp/layer.manifest" || exit 1
+layer_cpio "$ROOT" "$S/list" "$EPOCH" "$OUT/.tmp/layer.cpio.zst" || exit 1
+chmod 0644 "$OUT/.tmp/layer.manifest" "$OUT/.tmp/layer.cpio.zst"
+mv -f "$OUT/.tmp/layer.manifest" "$OUT/layer.manifest" && mv -f "$OUT/.tmp/layer.cpio.zst" "$OUT/layer.cpio.zst" || exit 1
+exit 0

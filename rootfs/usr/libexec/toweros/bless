@@ -1,0 +1,534 @@
+#!/bin/sh
+# /usr/libexec/toweros/bless: bless or reject a trial boot (design §3.6, R15-R18).
+# Started in the background by /etc/init.d/toweros-bless (boot runlevel, after sshd).
+#
+# Acts only on a trial boot: /run/toweros/trial (written by toweros-early from LoaderBootCountPath, or for an
+# entry sd-boot failed to rename) names the entry file. It soaks: the entry is renamed counter-less only at
+# uptime >= BLESS_AT_S after >= BLESS_STREAK consecutive iterations with every local check passing, and S1
+# passing in that iteration. At BLESS_DEADLINE_S a local failure marks the entry bad (+0-<done>) and reboots (a
+# rename that fails names the newest other blessed entry in LoaderEntryOneShot first, so the trial does not boot again);
+# anything else (S1 never passed on a stable iteration, or flapping) is a plain reboot that burns one try; on an unrenamed
+# trial (/run/toweros/trial.unrenamed, early's step 7) bless first does the countdown rename sd-boot could not (R128).
+# Every verdict is one line in /var/log/toweros/bless.log beside the write probe (its writer is given 2 s: never a hold).
+# A trial marked bad with L1 or L2 failing has its verdict in the NV efivar TowerOSBlessVerdict too, before either
+# reboot: /var/log is then RAM or a pool that cannot write, and bless.log and kmsg go with the reboot; the next boot's
+# toweros-early moves it into /run/toweros/last-reboot, and tower-state into boots (R190).
+# Whenever it finishes, declines or starts its own graceful reboot it writes /run/toweros.bless-done (which
+# disarms the backstop) - except when the trial file is not on the stick (R18) and on the hard-reboot path.
+# The hold flag is checked first in every iteration and again under the stick lock, or, when the lock cannot be taken,
+# right after the attempt. A stick lock that cannot be taken (its file cannot be opened, or flock fails twice: a
+# signal may interrupt the first) is logged: the bless rename is tried again at the next poll (the streak kept), and
+# with no lock by the deadline the trial is not blessed: the plain reboot above, graceful (the guests shut down by
+# libvirt-guests), not the backstop's hard one; mark_bad and the countdown, which end in a reboot anyway, go on without
+# it. A bless-done that cannot be written is logged, and the run goes on (the backstop then ends the boot it would
+# have disarmed).
+# A bless rename that lib.sh's entry_rename refuses for a twin (its rc 3: two names of the trial's id with the very
+# same bytes, maybe a cut rename's two names on one cluster chain [E30], which no writer may touch) is no failure of
+# the boot: bless writes bless-done and the verdict `twin`, says it, starts tower-stick-check apart (so that
+# tower-health's stick_check line reports the fault now, its twin: token in the record, not at the monthly run) and
+# exits: no reboot, the host runs on unblessed, and the trial keeps its counter until the stick is repaired (the
+# way out, entry_rename's refusal, a record for each twin just before bless's own line). Only a trial that passed is so
+# left up: mark_bad's and the countdown's renames, refused for a twin, go on as any failed rename of theirs (OneShot,
+# then their reboot), and more: nothing may rename the trial until the stick is repaired, so LoaderEntryDefault pins the
+# fallback (OneShot's entry) at every boot from then on, the efivar TowerOSFailedTrial marks the trial's id (lib.sh's
+# tw_failed_trial), and tower-stick-check is started apart as above (twin_pin). Their refusal names a counter-less twin
+# of the trial as the name to empty, never to keep: kept, it would boot as blessed a trial that was not (lib.sh's
+# entry_rename); with the mark, the twin lines of gen_install and tower-stick-check say the same, and the next install,
+# once the stick is repaired, prunes the id (never a pending trial: gen.sh's gen_trial_pending) and clears the pin and
+# the mark. Without the mark, only a counter-less twin is pinned. A bless rename clears a mark of its own id first, and
+# the pin twin_pin wrote with it: that trial has passed since. Any other failed bless rename, and a stick that does not
+# remount rw, take soft_reboot's path: a graceful reboot that burns one try (an unrenamed trial counted down first, or
+# OneShot its fallback), never the backstop's hard one with its guests cut off.
+#
+# Every root comes from TW_* (lib.sh) plus TW_SHARE (/usr/share/toweros) and TW_STICK_CHECK
+# (/usr/local/sbin/tower-stick-check); every other command from PATH.
+
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=bless
+: "${TW_SHARE:=/usr/share/toweros}"
+: "${TW_STICK_CHECK:=/usr/local/sbin/tower-stick-check}"
+
+BLESS_AT_S=540
+BLESS_DEADLINE_S=600
+BLESS_STREAK=6
+POLL_S=10
+T30='timeout 30'
+
+DONE=$TW_RUN/toweros.bless-done
+ENTRIES=$TW_STICK/loader/entries
+
+log() { tw_log bless "$*"; }
+# bless_done: the backstop's disarm. One that cannot be made is logged, and the caller goes on (command: a failed
+# redirection of :, a special builtin, would end the shell before a verdict's reboot)
+bless_done() { command : > "$DONE" || log "cannot write $DONE: the backstop stays armed"; }
+# uptime_s: lib.sh's tw_uptime, 0 when it does not read
+uptime_s() { tw_uptime || echo 0; }
+# finish_held: the hold flag is set → no action at all; bless-done (never act with hold)
+finish_held() {
+	log "hold flag set ($1): no bless action"
+	bless_done
+	exit 0
+}
+# lock: the stick lock, opened as gen.sh opens it (lib.sh's tw_stick_fd): a lock file that cannot be opened makes
+# lock() return non-zero, as does a flock that fails twice (a blocking flock fails only on a signal that interrupts its
+# wait, EINTR, or on ENOLCK: one retry)
+lock() {
+	tw_stick_fd || return 1
+	flock 9 || flock 9
+}
+unlock() { exec 9>&-; }
+# stick_check: tower-stick-check started apart, as verdict's writer: its cold re-read takes minutes, and bless may be
+# done or about to be; the lock's fd is closed, as it may outlive bless
+stick_check() { ( exec 9>&-; exec "$TW_STICK_CHECK" ) < /dev/null > /dev/null 2>&1 & }
+# lock_unheld WHEN: the stick lock, with the hold flag read again under it (a hold set while we waited wins). rc 1, the
+# lock not taken (logged): the caller decides whether to go on without it, but the hold flag is read first all the same
+# (a hold set during the iteration wins there too)
+lock_unheld() {
+	if ! lock; then
+		unlock
+		log "stick lock cannot be taken ($1)"
+		tw_flag hold && finish_held "$1"
+		return 1
+	fi
+	if tw_flag hold; then
+		unlock
+		finish_held "$1"
+	fi
+}
+# the stick's remounts, with their result logged: a failed rw is a refusal to write; a failed ro is logged (the stick
+# stays writable until the next remount) and never stops the caller
+rw() { stick_rw || { log "stick remount rw failed ($1)"; return 1; }; }
+ro() { stick_ro || log "stick remount ro failed ($1): the stick stays writable"; return 0; }
+# fallback: the newest blessed entry other than this boot's and the trial's, its id (empty for none): the entry
+# oneshot_other boots once, twin_pin pins and unpin clears
+fallback() { newest_blessed "$(booted_id)" "$ID"; }
+# verdict WORD DETAIL: one line in bless.log beside the probe lines (best effort: the kmsg line is the record). The
+# writer runs apart, given 2 s: bless.log is on the pool, and a suspended pool blocks a writer in D state for good
+# (L1 failing, the entry marked bad: a write from bless itself would hang it here before wd_drop and the reboot, and
+# only the backstop's 12 min would end the boot); the writer closes the stick lock's fd first, as it may outlive bless.
+verdict() {
+	_vm=$TW_RUN/toweros/verdict.$$
+	rm -f "$_vm"
+	( exec 9>&-
+		{ mkdir -p "$TW_VARLOG/toweros" &&
+			printf '%s %s %s %s\n' "$(date -u +%FT%TZ)" "$1" "$ID" "$2" >> "$TW_VARLOG/toweros/bless.log"; } > /dev/null 2>&1
+		: > "$_vm" ) &
+	_vw=$! _vn=0
+	while [ ! -e "$_vm" ] && [ "$_vn" -lt 20 ]; do sleep 0.1; _vn=$((_vn + 1)); done
+	if [ -e "$_vm" ]; then wait "$_vw"; rm -f "$_vm"; else log "verdict $1: bless.log write still blocked after 2 s; going on"; fi
+	return 0
+}
+
+# ---------------------------------------------------------------- declines
+
+if [ ! -s "$TW_RUN/toweros/trial" ]; then
+	log "not a trial boot: nothing to do"
+	bless_done
+	exit 0
+fi
+tw_flag hold && finish_held "at start"
+
+TRIAL=$(head -n 1 "$TW_RUN/toweros/trial")
+TRIAL=${TRIAL##*/}
+# R18: a trial whose entry file is not on the stick (or not a versioned entry) is not declined with bless-done;
+# the backstop stays armed and ends this boot at 720 s, which burns the try in sd-boot's own count.
+if ! entry_parse "$TRIAL"; then
+	log "trial entry '$TRIAL' is not a versioned entry: leaving it to the backstop"
+	exit 0
+fi
+if [ ! -f "$ENTRIES/$TRIAL" ]; then
+	log "trial entry $TRIAL is not on the stick: leaving it to the backstop"
+	exit 0
+fi
+ID=$E_ID DONE_N=${E_DONE:-0} LEFT_N=${E_LEFT:-0}
+# early's step 7 marker: sd-boot could not rename this trial, so it counts nothing; a soft reboot does the
+# countdown here (R128)
+UNRENAMED=
+[ -e "$TW_RUN/toweros/trial.unrenamed" ] && UNRENAMED=1
+
+# a lone +0 loops in sd-boot: never act without another counter-less versioned entry
+if [ -z "$(fallback)" ]; then
+	log "no other counter-less versioned entry on the stick: declining to act on $TRIAL"
+	bless_done
+	exit 0
+fi
+
+log "trial $TRIAL: soak until ${BLESS_AT_S} s (streak $BLESS_STREAK), deadline ${BLESS_DEADLINE_S} s"
+
+# ---------------------------------------------------------------- the site facts (R130)
+# /etc/toweros/host.conf (the image's layer always writes it; bless has no facts of its own). L3 = every VFIO_BDFS
+# function is on vfio-pci, L4 = HOST_USB_BDF is on a USB host driver, L6 = HOST_IP4 is on br0, L7 = sshd listens on
+# HOST_IP4's address, S1 = HOST_GW4 answers arping. A site with no passthrough leaves VFIO_BDFS and HOST_USB_BDF empty:
+# L3 and L4 then pass (R170). With host.conf unreadable, L3, L4, L6, L7 and S1 fail: there is nothing to judge them
+# against.
+HOST_IP4='' HOST_GW4='' VFIO_BDFS='' HOST_USB_BDF=''
+NOHC=''
+HC=$TW_ETC/toweros/host.conf
+if [ -r "$HC" ]; then
+	# shellcheck disable=SC1090
+	. "$HC"
+	log "host facts from $HC: ip $HOST_IP4 gw $HOST_GW4 vfio [$VFIO_BDFS] usb $HOST_USB_BDF"
+else
+	NOHC=1
+	log "L3 L4 L6 L7 S1: no host.conf ($HC): they fail"
+fi
+[ -n "$NOHC" ] || [ -n "$VFIO_BDFS" ] || log "no VFIO_BDFS: L3 judges nothing (R170)"
+[ -n "$NOHC" ] || [ -n "$HOST_USB_BDF" ] || log "no HOST_USB_BDF: L4 judges nothing (R170)"
+# ip4_hex A.B.C.D[/N]: the address as /proc/net/tcp spells it (little-endian hex)
+ip4_hex() (
+	a=${1%%/*}
+	IFS=.
+	# shellcheck disable=SC2086
+	set -- $a
+	printf '%02X%02X%02X%02X' "${4:-0}" "${3:-0}" "${2:-0}" "${1:-0}"
+)
+L7_ADDR=$(ip4_hex "$HOST_IP4"):0016
+
+# ---------------------------------------------------------------- checks
+
+pci_driver() { # pci_driver BDF: the bound driver's name, empty if none
+	_d=$(readlink "$TW_SYS/bus/pci/devices/$1/driver" 2> /dev/null)
+	echo "${_d##*/}"
+}
+# L1 and L2 leave what they saw failing in L1_SAW and L2_SAW (empty when they pass), for the verdict that outlives the
+# reboot (mark_bad)
+L1_SAW='' L2_SAW=''
+L1() {
+	_h=$($T30 zpool list -H -o health nvme 2> /dev/null)
+	L1_SAW="nvme health ${_h:-unread}"
+	case $_h in ONLINE | DEGRADED) ;; *) return 1 ;; esac
+	L1_SAW=''
+}
+L2() {
+	L2_SAW='no state-mounts'
+	[ -s "$TW_SHARE/state-mounts" ] || return 1
+	while read -r ds mp _; do
+		case $ds in '' | \#*) continue ;; esac
+		# the mountpoint as the mount has it: without its trailing slashes (/ stays), as tower-state reads it
+		while case $mp in ?*/) true ;; *) false ;; esac; do mp=${mp%/}; done
+		L2_SAW="$ds not on $mp"
+		awk -v d="$ds" -v m="$mp" '$1 == d && $2 == m && $3 == "zfs" { f = 1 } END { exit !f }' \
+			"$TW_PROC/self/mounts" 2> /dev/null || return 1
+	done < "$TW_SHARE/state-mounts"
+	L2_SAW=''
+}
+L3() {
+	[ -z "$NOHC" ] || return 1
+	for b in $VFIO_BDFS; do
+		[ "$(pci_driver "$b")" = vfio-pci ] || return 1
+	done
+}
+# the driver of any kind of USB host controller (R206: the stick may be on each), by the name it registers in sysfs
+# (linux 6.18's struct pci_driver .name: not the module's name, nor always spelled like it)
+L4() {
+	[ -z "$NOHC" ] || return 1
+	[ -n "$HOST_USB_BDF" ] || return 0
+	case $(pci_driver "$HOST_USB_BDF") in
+	xhci_hcd | xhci-pci-renesas | ehci-pci | uhci_hcd | ohci-pci) ;;
+	*) return 1 ;;
+	esac
+}
+L5() {
+	[ "$(cat "$TW_SYS/class/net/br0/operstate" 2> /dev/null)" = up ] &&
+		[ "$(cat "$TW_SYS/class/net/lan0/carrier" 2> /dev/null)" = 1 ]
+}
+L6() { [ -z "$NOHC" ] && $T30 ip -4 -o addr show dev br0 2> /dev/null | grep -qF " inet $HOST_IP4 "; }
+L7() { [ -z "$NOHC" ] && awk -v a="$L7_ADDR" '$2 == a && $4 == "0A" { f = 1 } END { exit !f }' "$TW_PROC/net/tcp" 2> /dev/null; }
+L8() {
+	$T30 virsh -c qemu:///system version < /dev/null > /dev/null 2>&1 || return 1
+	_doms=$($T30 virsh -c qemu:///system list --all --autostart --name < /dev/null 2> /dev/null) || return 1
+	# one name per line, read whole: a name may hold a space ("win 11"); each virsh reads /dev/null, never the list
+	while IFS= read -r _n; do
+		[ -n "$_n" ] || continue
+		[ "$($T30 virsh -c qemu:///system domstate "$_n" < /dev/null 2> /dev/null | head -n 1)" = running ] || return 1
+	done <<- EOF
+		$_doms
+	EOF
+}
+L9() {
+	_p=$(cat "$TW_RUN/watchdog.pid" 2> /dev/null)
+	case $_p in '' | *[!0-9]*) return 1 ;; esac
+	[ "$(cat "$TW_PROC/$_p/comm" 2> /dev/null)" = watchdog ] || return 1
+	[ "$(cat "$TW_SYS/class/watchdog/watchdog0/nowayout" 2> /dev/null)" = 1 ] || return 1
+	for _f in "$TW_PROC/$_p"/fd/*; do
+		case $(readlink "$_f" 2> /dev/null) in /dev/watchdog | /dev/watchdog[0-9]*) return 0 ;; esac
+	done
+	return 1
+}
+S1() { [ -z "$NOHC" ] && $T30 arping -q -f -c 3 -w 5 -I br0 "$HOST_GW4" > /dev/null 2>&1; }
+
+# ---------------------------------------------------------------- actions
+
+# bless: write probe on the pool (no timeout: a suspended pool blocks here and the backstop ends the boot, R16),
+# then rename the entry counter-less under the stick lock. rc 1 = the probe failed (a local failure); rc 2 = the stick
+# lock not taken, nothing done (the loop tries again at the next poll, and reboots gracefully at the deadline). A
+# rename refused for a twin exits 0 with no reboot (the header); a stick that does not remount rw, or any other failed
+# rename, soft-reboots (the header).
+do_bless() {
+	{ mkdir -p "$TW_VARLOG/toweros" &&
+		printf '%s probe %s\n' "$(date -u +%FT%TZ)" "$ID" >> "$TW_VARLOG/toweros/bless.log" &&
+		sync -f "$TW_VARLOG"; } 2> /dev/null || {
+		log "write probe on $TW_VARLOG failed: an L1 failure in this iteration"
+		return 1
+	}
+	if ! lock_unheld "before the rename"; then
+		log "cannot bless $ID without the stick lock: trying again at the next poll"
+		return 2
+	fi
+	if ! rw bless; then
+		unlock
+		soft_reboot "no writable stick to bless it" "the trial passed"
+	fi
+	# a mark of this id (twin_pin's, at an earlier boot of this trial): it passed since, so a counter-less twin of it is
+	# bless's to keep, cut rename or not, and the mark goes first (unpin)
+	[ "$(tw_failed_trial)" != "$ID" ] || unpin
+	_r=0
+	entry_rename "$TRIAL" "$ID.conf" || _r=$?
+	if [ "$_r" -ne 0 ]; then
+		ro bless
+		unlock
+		if [ "$_r" -eq 3 ]; then
+			bless_done
+			log "$ID not blessed: a twin on the stick (entry_rename's refusal above says the way out); the trial keeps its counter, and this boot runs on unblessed, with no reboot (tower-stick-check started, for tower-health)"
+			verdict twin "$TRIAL uptime=$(uptime_s) streak=$streak"
+			stick_check
+			exit 0
+		fi
+		soft_reboot "the rename of $TRIAL to $ID.conf failed" "the trial passed"
+	fi
+	stick_sync
+	ro bless
+	unlock
+	bless_done
+	log "blessed $ID: $TRIAL -> $ID.conf (uptime $(uptime_s) s, streak $streak)"
+	verdict blessed "$TRIAL -> $ID.conf uptime=$(uptime_s) streak=$streak"
+	# gen_install's mark of the trial it wrote (lib.sh's tw_new_trial, R184): this one passed, so from now on its
+	# failures before the stick are a blessed boot's, retried as ever. After bless-done and the bless's records: the
+	# efivar write is no part of the disarm, and a delete that hangs costs neither. None: no write
+	efivar_del TowerOSNewTrial "$TW_GUID_TW" ||
+		log "could not delete TowerOSNewTrial: early keeps bounding the failures before the stick of the id it names"
+	# toweros-early's count of an unrenamed trial's boots without a verdict (its step 9b, R201): here is one
+	efivar_del TowerOSEarlyFails "$TW_GUID_TW" ||
+		log "could not delete TowerOSEarlyFails: the next boot's toweros-early does when it ends ok"
+	exit 0
+}
+
+# oneshot_other WHY: LoaderEntryOneShot = the newest blessed entry other than this boot's and the trial's, so that the
+# reboot to come boots it once instead of the trial again: an efivar write, no stick. Logs "WHY, OneShot <file>" (rc 0,
+# ONESHOT = <file>) or that none was written (rc 1, ONESHOT empty: no other blessed entry, or the write failed).
+ONESHOT=
+oneshot_other() {
+	ONESHOT=
+	other=$(fallback)
+	if [ -n "$other" ] && efivar_set LoaderEntryOneShot "$other.conf"; then
+		ONESHOT=$other.conf
+		log "$1, OneShot $ONESHOT"
+		return 0
+	fi
+	log "$1 and no OneShot written (no other blessed entry, or the write failed): it may boot again"
+	return 1
+}
+
+# unpin: a trial that passes, its id marked (twin_pin's, at an earlier boot of it, picked since in sd-boot's menu): the
+# mark is cleared, then the pin twin_pin wrote with it, a LoaderEntryDefault naming the fallback it pins (the newest
+# blessed entry other than this boot's and the trial's: oneshot_other's), whose one purpose, keeping this trial off,
+# is gone: kept, every plain reboot would boot the fallback, and an install from there would prune this trial (newer
+# than the generation booted). The rule: only with the mark, and only a pin that names that fallback; a
+# LoaderEntryDefault naming anything else is no pin of twin_pin's (a menu key's, the operator's) and stays, for
+# gen_install's step 9. Either clear that fails is logged with the way to do it by hand (efivarfs makes every variable
+# immutable: chattr -i first): a mark that stays makes the twin lines say to empty a counter-less twin (the pin, kept
+# with it, boots the fallback), and gen_install refuses to keep the id until it is cleared
+unpin() {
+	_up=$(_tw_efivar TowerOSFailedTrial "$TW_GUID_TW")
+	if ! efivar_del TowerOSFailedTrial "$TW_GUID_TW"; then
+		log "could not clear TowerOSFailedTrial ($ID), the mark of an earlier boot of this trial: clear it by hand: chattr -i $_up, then rm it"
+		return 0
+	fi
+	_up=$(fallback)
+	if [ -z "$_up" ] || [ "$(efivar_get LoaderEntryDefault)" != "$_up.conf" ]; then
+		log "cleared TowerOSFailedTrial ($ID), the mark of an earlier boot of this trial: it passed (no pin of its own to clear)"
+		return 0
+	fi
+	if efivar_del LoaderEntryDefault; then
+		log "cleared TowerOSFailedTrial ($ID) and LoaderEntryDefault ($_up.conf), the mark and the pin of an earlier boot of this trial: it passed"
+	else
+		log "could not clear LoaderEntryDefault ($_up.conf), the pin of an earlier boot of this trial: clear it by hand: chattr -i $(_tw_efivar LoaderEntryDefault), then rm it"
+	fi
+}
+
+# twin_pin: mark_bad's or the countdown's rename refused for a twin (entry_rename's rc 3, its records the way out).
+# Nothing may rename the trial until the stick is repaired, so its names stay as they are, and sd-boot would boot it
+# again at every plain reboot after OneShot's one: a counted name until its tries run out (then maybe a counter-less
+# twin as the newest blessed entry), an uncounted one for ever. LoaderEntryDefault (NV, efivar_set) pins the newest
+# other blessed entry, oneshot_other's, at every boot: sd-boot 260 takes it after OneShot and LoaderEntryPreferred and
+# before its own order, matched against the entry ids, <id>.conf (boot §1.2, §1.3). early keeps a Default that names a
+# blessed entry on the stick (its step 9), and only gen_install clears it (its step 9, after step 3, which refuses while
+# a twin is on the stick): the pin holds until the stick is repaired and the next install, which restores sd-boot's own
+# order. First, the efivar TowerOSFailedTrial (towerOS's GUID, NV) marks the trial's id: the twin lines of gen_install
+# and tower-stick-check (lib.sh's entry_twins) then say a counter-less twin of it is the name to empty, as
+# entry_rename's refusal does, never the name to keep that a cut bless taken alone would be; the next install, once no
+# twin is left, refuses to keep that id and prunes it (newer than the generation booted), and clears the pin and the
+# mark (gen_install's steps 4, 6 and 9); and no name of it left with tries counts as a pending trial (gen.sh's
+# gen_trial_pending), which the pin would freeze: it never boots to count down. A mark that cannot be written is said:
+# those lines then keep the counter-less twin, which must be emptied all the same, and the pin is written only when
+# such a twin is there (the one name a plain reboot would boot as blessed): without the mark, a counted name a repair
+# leaves with tries would be a pending trial the pin never boots, and every install would refuse it, so a counted pair
+# alone is left to count down as before. A counter-less twin of the trial is said again here, never to keep.
+# tower-stick-check is started apart, as for a trial that passed: its record (the twin: token) lands when its re-read
+# ends before the shutdown ends it; tower-health reports the pin (its loader_vars) at the next boot either way.
+twin_pin() {
+	_tm='' _tc=''
+	# a counter-less twin of the trial (its rc 2, a read that failed, counts as one)
+	[ ! -f "$ENTRIES/$ID.conf" ] || [ "$(cmp -s "$ENTRIES/$ID.conf" "$ENTRIES/$TRIAL"; echo $?)" = 1 ] || _tc=1
+	if efivar_set TowerOSFailedTrial "$ID" "$TW_GUID_TW"; then
+		_tm=1
+		_tp="; TowerOSFailedTrial $ID marks the trial for the twin lines of gen_install and tower-stick-check, and the next install, once no twin is left, prunes $ID and clears the pin and the mark"
+	elif [ -n "$_tc" ]; then
+		_tp="; TowerOSFailedTrial not written: the twin lines of gen_install and tower-stick-check keep a counter-less twin of $ID, which must be emptied all the same"
+	else
+		_tp="; TowerOSFailedTrial not written"
+	fi
+	[ -z "$_tc" ] || _tp="$_tp; $ID.conf holds a trial that was not blessed: empty it, never keep it"
+	other=$(fallback)
+	if [ -z "$_tm" ] && [ -z "$_tc" ]; then
+		log "$TRIAL: its rename refused for a twin (the records above say the way out), and no LoaderEntryDefault written: without the mark, a name of $ID a repair leaves with tries would be a pending trial the pin never boots, and every install would refuse it; the trial may boot again at a plain reboot, counting down$_tp"
+	elif [ -n "$other" ] && efivar_set LoaderEntryDefault "$other.conf"; then
+		log "$TRIAL: its rename refused for a twin (the records above say the way out): LoaderEntryDefault $other.conf pins the fallback at every boot until the stick is repaired and an install clears it$_tp"
+	else
+		log "$TRIAL: its rename refused for a twin (the records above say the way out), and no LoaderEntryDefault written (no other blessed entry, or the write failed): the trial may boot again at a plain reboot$_tp"
+	fi
+	stick_check
+}
+
+# mark_bad FAILED: rename the entry +0-<done>, then reboot (R17: hard reboot when the watchdog is not held). A failed
+# rename leaves a name sd-boot boots again (uncounted, on an unrenamed trial): oneshot_other first, before either reboot,
+# and twin_pin when a twin refused it. A trial on its last try is +0-<done> already: entry_rename leaves it as it is.
+# With L1 or L2 among FAILED the verdict goes to TowerOSBlessVerdict too (the header), before bless-done, so that the
+# backstop bounds the write: `marked-bad FAILED: <L1_SAW>; <L2_SAW>; <the rename>`, lib.sh's tw_token, 200 bytes.
+mark_bad() {
+	lock_unheld "before marking bad" || log "marking $TRIAL bad without the lock: the reboot is due all the same"
+	bad=$ID+0-$DONE_N.conf
+	_r=1
+	if rw mark-bad; then
+		_r=0
+		entry_rename "$TRIAL" "$bad" || _r=$?
+	fi
+	if [ "$_r" -eq 0 ]; then
+		stick_sync
+		log "marked bad: $TRIAL -> $bad (failing: $1)"
+		_vd="$TRIAL -> $bad"
+		verdict marked-bad "$_vd failing=$(printf '%s' "$1" | tr ' ' ,)"
+	else
+		oneshot_other "marking $TRIAL bad failed (failing: $1); rebooting"
+		[ "$_r" -ne 3 ] || twin_pin
+		_vd="$TRIAL rename-failed oneshot=${ONESHOT:-none}"
+		verdict marked-bad "$_vd failing=$(printf '%s' "$1" | tr ' ' ,)"
+	fi
+	ro mark-bad
+	unlock
+	case " $1 " in
+	*" L1 "* | *" L1(probe) "* | *" L2 "*)
+		_vd="marked-bad $1: ${L1_SAW:+$L1_SAW; }${L2_SAW:+$L2_SAW; }$_vd"
+		if efivar_set TowerOSBlessVerdict "$(tw_token 200 "$_vd")" "$TW_GUID_TW" 2> /dev/null; then
+			log "the verdict recorded for the next boot in TowerOSBlessVerdict: $_vd"
+		else
+			log "could not record the verdict in TowerOSBlessVerdict: it goes with this boot's log"
+		fi
+		;;
+	esac
+	case " $1 " in
+	*" L9 "*)
+		tw_hard_reboot "bless: marked bad, watchdog not held"
+		exit 1
+		;;
+	esac
+	bless_done
+	wd_drop
+	reboot
+	exit 0
+}
+
+# countdown: on an unrenamed trial, the rename sd-boot could not do (R128): +L-D -> +(L-1)-(D+1), under the stick
+# lock; +0-N is what sd-boot never boots again. If that fails too, oneshot_other: the plain reboot never boots this
+# uncounted entry again; and twin_pin when a twin refused it. toweros-early's count of this trial's boots (its step 9b,
+# R201) stays: on a stick that drops its writes this rename is gone at the next boot, and a count that began again each
+# time would let the trial boot itself for ever; on one that keeps them both end at the third boot.
+countdown() {
+	ok='' _r=''
+	if [ "$LEFT_N" -ge 1 ]; then
+		next=$ID+$((LEFT_N - 1))-$((DONE_N + 1)).conf
+		lock_unheld "before the countdown" || log "counting $TRIAL down without the lock: the reboot is due all the same"
+		if rw countdown; then
+			_r=0
+			entry_rename "$TRIAL" "$next" || _r=$?
+			if [ "$_r" -eq 0 ]; then
+				stick_sync
+				ok=1
+				log "unrenamed trial $TRIAL -> $next (sd-boot's countdown, done here)"
+			else
+				log "countdown rename of $TRIAL to $next failed"
+			fi
+			ro countdown
+		fi
+		unlock
+	else
+		log "unrenamed trial $TRIAL has no tries left to count"
+	fi
+	[ -n "$ok" ] && return 0
+	oneshot_other "unrenamed trial $TRIAL: not counted down"
+	[ "$_r" != 3 ] || twin_pin
+	return 0
+}
+
+# soft_reboot WHY [WHEN]: no local failure at the deadline (S1 never passed on a stable iteration, flapping, or no
+# stick lock for the bless rename), or a trial that passed whose bless rename could not be done (WHEN "the trial
+# passed": no writable stick, a failed rename). WHEN (default "deadline") heads the log line
+soft_reboot() {
+	tw_flag hold && finish_held "before the soft reboot"
+	[ -n "$UNRENAMED" ] && countdown
+	log "${2:-deadline}: not blessed ($1); plain reboot burns one try"
+	verdict soft-reboot "$1"
+	bless_done
+	wd_drop
+	reboot
+	exit 0
+}
+
+# ---------------------------------------------------------------- the loop
+
+streak=0
+while :; do
+	tw_flag hold && finish_held "uptime $(uptime_s) s"
+	failed=
+	for c in L1 L2 L3 L4 L5 L6 L7 L8 L9; do
+		$c || failed="$failed $c"
+	done
+	s1=
+	if S1; then s1=1; fi
+	up=$(uptime_s)
+	if [ -z "$failed" ]; then
+		streak=$((streak + 1))
+	else
+		[ "$streak" -gt 0 ] && log "local check failed at $up s:$failed (streak reset)"
+		streak=0
+	fi
+	nolock=
+	if [ -z "$failed" ] && [ "$up" -ge "$BLESS_AT_S" ] && [ "$streak" -ge "$BLESS_STREAK" ] && [ -n "$s1" ]; then
+		# a failed probe fails this iteration (for the deadline) but keeps the streak: it is retried every poll, as is
+		# a stick lock not taken
+		do_bless
+		case $? in 1) failed=' L1(probe)' ;; 2) nolock=1 ;; esac
+	fi
+	if [ "$up" -ge "$BLESS_DEADLINE_S" ]; then
+		if [ -n "$failed" ]; then
+			mark_bad "${failed# }"
+		elif [ -n "$nolock" ]; then
+			soft_reboot "no stick lock to bless it"
+		elif [ -z "$s1" ]; then
+			soft_reboot "S1 arping failing"
+		else
+			soft_reboot "L-checks not stable for $BLESS_STREAK iterations (streak $streak)"
+		fi
+	fi
+	sleep "$POLL_S"
+done

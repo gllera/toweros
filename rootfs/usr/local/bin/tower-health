@@ -1,0 +1,436 @@
+#!/bin/sh
+# tower-health: raw health facts from this host for a monitoring host's watchdog.
+# Interface, report format v1 + the towerOS lines: docs/tower-health-report.md (the canonical copy since design R32).
+# Tests: tests/tower-health.test.sh (bash --posix, dash, busybox ash).
+#
+# The forced command of the monitoring host's key (root/.ssh/authorized_keys):
+#   from="<monitor-ip>",restrict,command="/usr/local/bin/tower-health" ssh-ed25519 AAAA... monitor-tower-health
+# Mode = $SSH_ORIGINAL_COMMAND (what the client asked for), else $1, else once:
+#   once    one report, SMART read now, exit 0.
+#   stream  one report every TH_INTERVAL s (60); SMART re-read every TH_SMART_EVERY s (1800), cached in
+#           between; ends when stdout goes away. One long login instead of one a minute, because a stock
+#           sshd logs ~13 lines per login into a syslog that keeps ~3 MB (Ruling R1).
+#   other   'error unknown-mode', exit 2. The requested command is only compared, never evaluated.
+# Facts only: thresholds and verdicts live on the monitoring host. Read-only: writes no file, never wakes a disk
+# (smartctl -n standby), gives every probe a hard timeout, and turns a failed probe into a fact line
+# (zpool_x error, zpool_list_error, zfs_get_error, mce_lines error, smart ... error rc=N, '?' for a
+# value it could not read) instead of cutting the report short.
+# Strict POSIX sh: towerOS runs it with busybox ash and busybox tools; its suite also runs it under bash --posix
+# and dash.
+# Test hooks: TH_PROC [/proc], TH_BYID [/dev/disk/by-id], TH_ETC [/etc], and for the towerOS lines
+# TH_EFIVARS [/sys/firmware/efi/efivars], TH_STICK [/media/stick], TH_SYS [/sys], TH_RUN [/run],
+# TH_VARLOG [/var/log]; every command goes through PATH.
+# The towerOS lines (design §3.14) appear only when $TH_ETC/toweros-manifest exists (always, in the image); without it
+# the report says `os unknown` and has none of them. This script does not source lib.sh: it only ever reads.
+
+LC_ALL=C # byte-order globs (by-id dedupe keeps the first name) and untranslated tool output
+export LC_ALL
+# A forced command gets sshd's compiled-in PATH, which may lack the sbin dirs (smartctl, zpool).
+# Appended, not prepended, so that tests can put stubs first.
+PATH=${PATH:+$PATH:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+proc=${TH_PROC:-/proc}
+byid=${TH_BYID:-/dev/disk/by-id}
+etc=${TH_ETC:-/etc}
+efi=${TH_EFIVARS:-/sys/firmware/efi/efivars}
+stick=${TH_STICK:-/media/stick}
+sys=${TH_SYS:-/sys}
+run=${TH_RUN:-/run}
+varlog=${TH_VARLOG:-/var/log}
+guid=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f # systemd-boot's vendor GUID: every Loader* variable
+tab=$(printf '\t')
+
+say() { printf '%s\n' "$*"; }
+isnum() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
+num() { if isnum "$1"; then say "$1"; else say '?'; fi; }
+epoch() { num "$(date +%s 2> /dev/null)"; }
+# tok TEXT: TEXT as one report field: first line only, blanks become _, nothing becomes ?
+tok() { printf '%s\n' "$1" | awk 'NR == 1 { gsub(/[ \t\r]+/, "_"); print ($0 == "" ? "?" : $0); exit }'; }
+
+host_facts() { # now .. oom_kill
+	say "now $(epoch)"
+	say "host $(tok "$(hostname 2> /dev/null)")"
+	if [ -r "$etc/toweros-manifest" ]; then
+		say "os toweros $(tok "$(mget TOWEROS_ID)")"
+	else
+		say 'os unknown'
+	fi
+	v=
+	[ -r "$proc/sys/kernel/random/boot_id" ] && read -r v < "$proc/sys/kernel/random/boot_id"
+	say "boot_id $(tok "$v")"
+	v=
+	[ -r "$proc/uptime" ] && read -r v rest < "$proc/uptime"
+	say "uptime_s $(num "${v%%.*}")"
+	f=$proc/meminfo
+	[ -r "$f" ] || f=/dev/null
+	awk 'function n(v) { return (v ~ /^[0-9]+$/) ? v : "?" }
+		$1 == "MemTotal:" { t = $2 } $1 == "MemAvailable:" { a = $2 }
+		END { print "mem_total_kb " n(t); print "mem_avail_kb " n(a) }' "$f"
+	f=$proc/vmstat
+	[ -r "$f" ] || f=/dev/null
+	awk '$1 == "oom_kill" { v = $2 } END { print "oom_kill " ((v ~ /^[0-9]+$/) ? v : "?") }' "$f"
+}
+
+mce() { # machine-check lines in the kernel ring buffer (the monitor alerts on a rise)
+	d=$(timeout 10 dmesg 2> /dev/null)
+	rc=$?
+	if [ "$rc" -ne 0 ]; then say 'mce_lines error'; return; fi
+	say "mce_lines $(printf '%s\n' "$d" | awk 'tolower($0) ~ /mce:|machine check/ { c++ } END { print c + 0 }')"
+}
+
+pools() { # zpool_x, then one pool line per imported pool
+	# 'no pools available' goes to stderr, hence 2>&1; anything unrecognised is an error
+	o=$(timeout 10 zpool status -x 2>&1)
+	rc=$?
+	if [ "$rc" -ne 0 ]; then
+		say 'zpool_x error'
+	else
+		printf '%s\n' "$o" | awk '
+			$0 == "all pools are healthy" { h = 1 }
+			$0 == "no pools available" { e = 1 }
+			$1 == "pool:" { p = $0; sub(/^[ \t]*pool:[ \t]*/, "", p); gsub(/[ \t]+/, "_", p); bad = bad " " p }
+			END { print "zpool_x " (bad != "" ? "unhealthy" bad : (h ? "healthy" : (e ? "nopools" : "error"))) }'
+	fi
+	o=$(timeout 10 zpool list -Hp -o name,health,checkpoint 2> /dev/null)
+	rc=$?
+	if [ "$rc" -ne 0 ]; then say "zpool_list_error rc=$rc"; return; fi
+	printf '%s\n' "$o" | while IFS=$tab read -r name health ckpt; do
+		[ -n "$name" ] && [ -n "$health" ] || continue # also skips a 'no pools available' line
+		# used/avail of the root dataset; property,value so the order of the output does not matter
+		g=$(timeout 10 zfs get -Hp -o property,value used,available "$name" 2> /dev/null)
+		rc=$?
+		u=$(printf '%s\n' "$g" | awk -F "$tab" '$1 == "used" { print $2 }')
+		a=$(printf '%s\n' "$g" | awk -F "$tab" '$1 == "available" { print $2 }')
+		# Failed, timed out (values printed before a time-out are not trusted) or unparsable: the pool line
+		# stays (spec: one per imported pool) with '?' for used/avail, so the monitor fails the capacity keys
+		# and still judges health and checkpoint; without it, it would read "not imported" and a held
+		# checkpoint as released.
+		if [ "$rc" -ne 0 ] || ! isnum "$u" || ! isnum "$a"; then
+			say "zfs_get_error $(tok "$name") rc=$rc"
+			u='?' a='?'
+		fi
+		[ "$ckpt" = - ] || ckpt=$(num "$ckpt")
+		say "pool $(tok "$name") $(tok "$health") $u $a $ckpt"
+	done
+}
+
+# One 'smartctl -n standby -H -A -l selftest' answer (smartctl 7.5 layout) -> k=v, '?' when not found.
+# selftest, from the newest log entry: ok | running | fail; none = empty log; unknown = the log exists
+# but holds no entry we can read (e.g. not supported); ? = no self-test log in the output at all.
+smart_awk='
+function num(v) { gsub(/,/, "", v); return (v ~ /^[0-9]+$/) ? v : "?" }
+function lead(v) { return match(v, /^[0-9]+/) ? substr(v, 1, RLENGTH) : "?" }
+function val(  v) { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t].*/, "", v); sub(/%$/, "", v); return v }
+/^SMART overall-health self-assessment test result:/ { health = val() }
+/[Ss]elf.[Tt]est [Ll]og/ { stlog = 1 }
+class == "ata" && $1 ~ /^[0-9]+$/ && $3 ~ /^0x[0-9a-fA-F]+$/ && NF >= 10 { raw[$1] = $10 }
+class == "ata" && /^# *1 / && st == "" {
+	st = ($0 ~ /Completed without error/) ? "ok" : (($0 ~ /Self-test routine in progress/) ? "running" : "fail")
+}
+class == "ata" && /No self-tests have been logged/ { st = "none" }
+class == "nvme" && /^Critical Warning:/ { cw = val() }
+class == "nvme" && /^Temperature:/ { temp = val() }
+class == "nvme" && /^Available Spare:/ { spare = val() }
+class == "nvme" && /^Available Spare Threshold:/ { thr = val() }
+class == "nvme" && /^Percentage Used:/ { used = val() }
+class == "nvme" && /^Media and Data Integrity Errors:/ { media = val() }
+class == "nvme" && /^Self-test status:/ && $0 !~ /: No self-test in progress/ && /self-test in progress/ { run = 1 }
+class == "nvme" && /^No Self-tests Logged/ { st = "none" }
+class == "nvme" && row && st == "" { st = ($0 ~ /Completed without error/) ? "ok" : "fail" }
+class == "nvme" && /^Num[ \t]+Test_Description/ { row = 1 }
+END {
+	if (class == "nvme" && run) st = "running"
+	if (st == "") st = stlog ? "unknown" : "?"
+	h = (health == "") ? "?" : health
+	if (class == "ata") {
+		t = (194 in raw) ? raw[194] : raw[190]
+		printf "health=%s temp=%s realloc=%s pending=%s offline_unc=%s selftest=%s\n", h, lead(t), lead(raw[5]), lead(raw[197]), lead(raw[198]), st
+	} else {
+		printf "health=%s temp=%s media_err=%s crit_warn=%s spare=%s spare_thresh=%s used_pct=%s selftest=%s\n", h, num(temp), num(media), (cw ~ /^0x[0-9a-fA-F]+$/) ? cw : "?", num(spare), num(thr), num(used), st
+	}
+}'
+
+smart_one() { # smart_one ID CLASS DEVICE: one smart line
+	at=$(epoch)
+	o=$(timeout 20 smartctl -n standby -H -A -l selftest "$3" 2>&1)
+	rc=$?
+	# exit 2 is also 'open failed'; only the STANDBY (or SLEEP) message means a sleeping disk left alone
+	if [ "$rc" -eq 2 ]; then
+		case $o in *STANDBY* | *'SLEEP mode'*) say "smart $1 $2 $at standby"; return ;; esac
+	fi
+	# smartctl's exit status is a bit mask: bits 0-1 = no answer; bits 2-7 still come with data (a failing
+	# disk sets bit 3), so they are facts for the monitor. 124 is coreutils' timeout (busybox's 143 has bits 0-1).
+	if [ "$rc" -ne 124 ] && [ $((rc & 3)) -eq 0 ]; then
+		kv=$(printf '%s\n' "$o" | awk -v class="$2" "$smart_awk")
+		case $kv in health=[!?]*) say "smart $1 $2 $at ok $kv"; return ;; esac
+	fi
+	say "smart $1 $2 $at error rc=$rc"
+}
+
+smart_all() { # one smart line per by-id disk, ata-* then nvme-*, each device once
+	seen=' '
+	for p in "$byid"/ata-* "$byid"/nvme-*; do
+		[ -e "$p" ] || [ -L "$p" ] || continue # unmatched glob
+		id=${p##*/}
+		case $id in *-part[0-9]* | nvme-eui.* | nvme-nvme.*) continue ;; esac
+		# newer udev adds nvme-<model>_<serial>_1 namespace aliases: keep the first name per target
+		t=$(readlink -f "$p" 2> /dev/null)
+		[ -n "$t" ] || t=$(readlink "$p" 2> /dev/null)
+		[ -n "$t" ] || t=$p
+		case $seen in *" $t "*) continue ;; esac
+		seen="$seen$t "
+		case $id in ata-*) c=ata ;; *) c=nvme ;; esac
+		smart_one "$id" "$c" "$p"
+	done
+}
+
+
+# ---------------------------------------------------------------- towerOS facts (design §3.14)
+# Every probe only reads, and an unreadable source gives '?' (or 'error') instead of cutting the report.
+
+# rd FILE: the file's first line as one field; '?' when it is missing, unreadable or empty
+rd() { if [ -f "$1" ]; then tok "$(head -n 1 "$1" 2> /dev/null)"; else say '?'; fi; }
+
+# mget KEY: the value of the manifest's first KEY= line, optional quotes stripped (as for the os line)
+mget() {
+	awk -v k="$1=" -v q="'" 'index($0, k) == 1 { v = substr($0, length(k) + 1); gsub("^[\"" q "]|[\"" q "]$", "", v); print v; exit }' \
+		"$etc/toweros-manifest" 2> /dev/null
+}
+
+# records NAME: the record files NAME that exist, the durable one ($varlog/toweros) first, then $run/toweros; each after a
+# blank (the names hold none)
+records() { for _r in "$varlog/toweros/$1" "$run/toweros/$1"; do [ -f "$_r" ] && printf ' %s' "$_r"; done; }
+
+# iso_epoch TEXT: YYYY-MM-DDTHH:MM:SSZ (UTC, the manifest's date format) as epoch seconds, else '?'.
+# Pure arithmetic (days from the civil date), because busybox and GNU date parse -d differently.
+iso_epoch() {
+	printf '%s\n' "$1" | awk '
+	/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/ {
+		y = substr($0, 1, 4) + 0; m = substr($0, 6, 2) + 0; d = substr($0, 9, 2) + 0
+		H = substr($0, 12, 2) + 0; M = substr($0, 15, 2) + 0; S = substr($0, 18, 2) + 0
+		if (y < 1970 || m < 1 || m > 12 || d < 1 || d > 31 || H > 23 || M > 59 || S > 60) { print "?"; exit }
+		if (m <= 2) y--
+		era = int(y / 400); yoe = y - era * 400; mp = (m + 9) % 12
+		doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + int((153 * mp + 2) / 5) + d - 1
+		printf "%.0f\n", (era * 146097 + doe - 719468) * 86400 + H * 3600 + M * 60 + S
+		exit
+	}
+	{ print "?"; exit }'
+}
+
+# mounted FSTYPE DIR: rc 0 when the last mount on DIR in $proc/mounts is of FSTYPE (a later mount hides an
+# earlier one). An unmounted efivarfs or pstore is not a missing dir but an empty sysfs one, which would read as
+# "no variables" / "no records": mountedness comes from the mount table, and no readable table = not mounted.
+mounted() {
+	[ -d "$2" ] && awk -v t="$1" -v m="$2" '$2 == m { f = $3 } END { exit !(f == t) }' "$proc/mounts" 2> /dev/null
+}
+
+# evar NAME: prints a string efivar's value (4 attribute bytes, then UTF-16LE: the NULs dropped).
+# rc 1 = absent, rc 2 = present but unreadable, or efivarfs is not mounted ($efimnt, set by toweros_facts).
+evar() {
+	[ "$efimnt" = 1 ] || return 2
+	ef=$efi/$1-$guid
+	[ -e "$ef" ] || return 1
+	[ -f "$ef" ] || return 2
+	ev=$( { tail -c +5 "$ef" || printf '\n!unreadable'; } 2> /dev/null | tr -d '\000')
+	case $ev in *'!unreadable') return 2 ;; esac
+	printf '%s\n' "$ev"
+}
+
+# entries_sorted: stdin = names in loader/entries; prints the versioned ones, newest first: the date, then N
+# numerically, counter-less before counted for one id (the order of lib.sh's entries_list).
+entries_sorted() {
+	awk '/^toweros-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][.][0-9]+([+][0-9]+(-[0-9]+)?)?[.]conf$/ {
+		d = substr($0, 9, 8); n = substr($0, 18); sub(/[^0-9].*$/, "", n)
+		c = (index($0, "+") ? 1 : 0); sub(/^0+/, "", n); if (n == "") n = "0"
+		print d, length(n), n, c, $0 }' | sort -k1,1r -k2,2nr -k3,3r -k4,4n -k5,5 | cut -d' ' -f5
+}
+
+toweros_facts() {
+	say "toweros_built $(iso_epoch "$(mget TOWEROS_BUILD_DATE)")"
+	say "toweros_inputs $(iso_epoch "$(mget TOWEROS_INPUTS_DATE)")"
+
+	efimnt=0
+	mounted efivarfs "$efi" && efimnt=1
+
+	tv=$(evar LoaderEntrySelected)
+	case $? in 0) tv=$(tok "$tv") ;; 1) tv=none ;; *) tv='?' ;; esac
+	say "boot_selected $tv"
+
+	# The stick: one bounded listing of loader/entries serves boot_entries and boot_trial. The stick stays
+	# mounted (ro) at $TH_STICK; a missing entries dir means it is not.
+	ted=$stick/loader/entries
+	tents=
+	trc=1
+	if [ -d "$ted" ]; then
+		tents=$(timeout 10 ls -1 "$ted" 2> /dev/null)
+		trc=$?
+	fi
+
+	# LoaderBootCountPath is volatile and lasts the whole boot: pending while its file is still on the stick,
+	# done once bless renamed it (otherwise every blessed update would look unblessed until the next reboot).
+	tc=$(evar LoaderBootCountPath)
+	case $? in
+	0)
+		tc=$(tok "$(printf '%s\n' "$tc" | sed 's/.*\\//')")
+		if [ "$trc" -ne 0 ]; then
+			say "boot_trial $tc ?"
+		elif printf '%s\n' "$tents" | grep -qxF -- "$tc"; then
+			say "boot_trial $tc pending"
+		else
+			say "boot_trial $tc done"
+		fi
+		;;
+	1) say 'boot_trial none' ;;
+	*) say 'boot_trial ?' ;;
+	esac
+
+	if [ "$trc" -ne 0 ]; then
+		say 'boot_entries error'
+	else
+		tl=$(printf '%s\n' "$tents" | entries_sorted | tr '\n' ' ')
+		tl=${tl% }
+		say "boot_entries ${tl:-none}"
+	fi
+
+	if [ "$efimnt" = 1 ]; then
+		tl=
+		for tn in LoaderEntryDefault LoaderEntryPreferred LoaderConfigTimeout LoaderEntryOneShot; do
+			[ -e "$efi/$tn-$guid" ] && tl="$tl $tn"
+		done
+		tl=${tl# }
+		say "loader_vars ${tl:-none}"
+	else
+		say 'loader_vars ?'
+	fi
+
+	if [ -f "$proc/cmdline" ] && tl=$(awk '{ for (i = 1; i <= NF; i++) if (index($i, "toweros.") == 1) s = s " " $i }
+		END { print (s == "" ? "none" : substr(s, 2)) }' "$proc/cmdline" 2> /dev/null); then
+		say "cmdline_flags $tl"
+	else
+		say 'cmdline_flags ?'
+	fi
+
+	say "early $(rd "$run/toweros/early")"
+
+	if [ -e "$run/toweros/last-shutdown" ]; then
+		tv=$(rd "$run/toweros/last-shutdown")
+		case $tv in clean | unclean | unknown) ;; *) tv='?' ;; esac
+	else
+		tv=none
+	fi
+	say "last_shutdown $tv"
+
+	tv='?'
+	if mounted pstore "$sys/fs/pstore"; then
+		tv=$( (ls -A "$sys/fs/pstore" 2> /dev/null || echo '!') | awk '$0 == "!" { e = 1 } END { print (e ? "?" : NR) }')
+	fi
+	say "pstore_records $tv"
+
+	tw=$sys/class/watchdog/watchdog0
+	if [ -d "$tw" ]; then
+		tp=$(rd "$run/watchdog.pid")
+		td=0
+		isnum "$tp" && [ "$(rd "$proc/$tp/comm")" = watchdog ] && td=1
+		tv=$(rd "$tw/nowayout")
+		case $tv in 0 | 1) ;; *) tv='?' ;; esac
+		say "watchdog watchdog0 $(rd "$tw/state") nowayout=$tv timeout=$(num "$(rd "$tw/timeout")") daemon=$td identity=$(rd "$tw/identity")"
+	else
+		say 'watchdog none'
+	fi
+
+	# The two result files' newest line is the greatest epoch not in the future: one line written while the clock was
+	# ahead would else hide every later one until its date (R203). With nothing but lines in the future (f), the greatest
+	# of them: a boot whose clock is behind until NTP sets it has not lost its results. No clock (now ?): none is.
+	tn=$(epoch)
+
+	# tower-stick-check appends "<epoch> ok|fail <n> <detail>" to /var/log/toweros/stick-check (the nvme/sys/log
+	# dataset) or, without it, to /run/toweros/stick-check: the newest valid line of either, detail dropped
+	tl=$(records stick-check)
+	tv=none
+	if [ -n "$tl" ]; then
+		# shellcheck disable=SC2086 # word-split on purpose: the file names hold no blanks
+		tv=$(cat $tl 2> /dev/null | awk -v now="$tn" '$1 ~ /^[0-9]+$/ && ($2 == "ok" || $2 == "fail") && $3 ~ /^[0-9]+$/ {
+			f = (now != "?" && $1 + 0 > now + 0)
+			if (l != "" && (f > u || (f == u && $1 + 0 < b))) next
+			b = $1 + 0; u = f; l = $1 " " $2 " " $3 } END { print (l == "" ? "none" : l) }')
+	fi
+	say "stick_check $tv"
+
+	# tower-vm-backup appends "<epoch> ok|fail <src> <bk-YYYYmmdd-HHMMSS> <mode> …" to the same two places (R164), and a
+	# source may hold blanks ('nvme/vms/My VM/disk0'): it runs from field 3 to the bk- field. Per source, in order
+	# of first appearance, its newest valid line as "vm_backup <epoch> ok|fail <src>", the source last so that its blanks
+	# stay; never a zfs call (the replicas are on hdd, whose disks spin down)
+	tl=$(records vm-backup)
+	tv=
+	if [ -n "$tl" ]; then
+		# shellcheck disable=SC2086 # word-split on purpose: the file names hold no blanks
+		tv=$(cat $tl 2> /dev/null | awk -v now="$tn" '$1 ~ /^[0-9]+$/ && ($2 == "ok" || $2 == "fail") {
+			for (i = 4; i <= NF; i++) if ($i ~ /^bk-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]$/) break
+			if (i > NF) next
+			s = $3; for (j = 4; j < i; j++) s = s " " $j
+			f = (now != "?" && $1 + 0 > now + 0)
+			if (!(s in e)) o[++n] = s; else if (f > u[s] || (f == u[s] && $1 + 0 < e[s])) next
+			e[s] = $1 + 0; u[s] = f; l[s] = $1 " " $2 " " s }
+			END { for (k = 1; k <= n; k++) print "vm_backup " l[o[k]] }')
+	fi
+	say "${tv:-vm_backup none}"
+}
+
+report() { # report SMART_LINES: one complete block
+	say 'tower-health 1'
+	host_facts
+	mce
+	pools
+	[ -r "$etc/toweros-manifest" ] && toweros_facts
+	[ -z "$1" ] || say "$1"
+	say end
+}
+
+stream() {
+	iv=${TH_INTERVAL:-60}
+	isnum "$iv" || iv=60
+	ev=${TH_SMART_EVERY:-1800}
+	isnum "$ev" || ev=1800
+	read_at=
+	retried=
+	smart=
+	while :; do
+		t0=$(epoch)
+		isnum "$t0" || t0=0
+		# re-read when due, and when the clock went backwards (the cache would otherwise freeze)
+		if [ -z "$read_at" ] || [ "$t0" -lt "$read_at" ] || [ $((t0 - read_at)) -ge "$ev" ]; then
+			smart=$(smart_all)
+			read_at=$t0
+			# A disk that could not be read is retried once, next block, instead of being cached for
+			# TH_SMART_EVERY: a one-off failure would otherwise hold the monitor's alert for 30 min. Once only:
+			# a lasting failure (a flapping SATA link) must not be probed every minute.
+			case $smart in
+			*' error rc='*) if [ -z "$retried" ]; then read_at=$((t0 - ev)) retried=1; else retried=; fi ;;
+			*) retried= ;;
+			esac
+		fi
+		# A block goes out in one write. With stdout gone the write either kills us (SIGPIPE) or
+		# fails (SIGPIPE ignored by whoever started us): both end the loop.
+		say "$(report "$smart")" || return 1
+		t1=$(epoch)
+		isnum "$t1" || t1=$t0
+		d=$((t0 + iv - t1))
+		[ "$d" -ge 1 ] || d=1                     # never spin
+		sleep "$d" > /dev/null 2>&1 || return 1 # sleep's stdout is not the ssh channel
+	done
+}
+
+main() {
+	# No probe may read stdin: it is the ssh channel, or the script itself under 'sh -s'.
+	exec < /dev/null
+	case ${SSH_ORIGINAL_COMMAND:-${1:-once}} in
+	once) say "$(report "$(smart_all)")" ;;
+	stream) stream ;;
+	*)
+		printf '%s\n' 'tower-health 1' 'error unknown-mode' end
+		return 2
+		;;
+	esac
+}
+
+main "$@"; exit

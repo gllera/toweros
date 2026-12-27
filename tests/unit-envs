@@ -1,0 +1,6 @@
+# tests/unit-envs: the environment each unit suite (tests/<suite>.test.sh) runs in, read by tools/towerdev
+# (suites.load_envs: tw test, and the CI runner of a fork). One line per environment, `host|bt SUITE…`; a suite on no
+# line runs in rt, the runtime's alpine. bt is toweros-builder (build/Dockerfile), host the machine itself (git,
+# python3). A fork adds its own files and environments through towerdev.local (UNIT_ENV_FILES, ENVS).
+host stage-inputs build-host towerdev
+bt mkstick check-neg layer layer-checks compare-roots reproducible

@@ -1,0 +1,25 @@
+# Modules carried in rootfs.cpio.zst with their dependency closure (design §2.5 step 10): the 15 names plus
+# softdog (R7, R124: the watchdog service loads it before toweros-early) and the USB host controllers' drivers beside
+# xhci-pci (R206: the modloop is on the stick, so the stick's own controller needs its driver here; no disk
+# controller's: the stick is on USB). toweros-early loads vfio-pci and vfio_iommu_type1 first, so that a controller
+# passed through is vfio-pci's before a host driver can claim it, then the rest in file order.
+vfio-pci
+vfio_iommu_type1
+efivarfs
+xhci-pci
+xhci-pci-renesas
+ehci-pci
+uhci-hcd
+ohci-pci
+usb-storage
+uas
+sd_mod
+vfat
+nls_cp437
+nls_utf8
+squashfs
+loop
+efi_pstore
+usbhid
+hid-generic
+softdog

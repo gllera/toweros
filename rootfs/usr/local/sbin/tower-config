@@ -1,0 +1,811 @@
+#!/bin/sh
+# tower-config: changes this host's settings on the host (R174, R177). The stick's site/ is the site source; a change
+# is built on a base into a generation, written as the next boot's +3 trial, which bless keeps or the next boot drops;
+# or switched live first, and written so once confirmed. busybox ash. It never reboots itself: a switch's timer does,
+# when the switch is not confirmed in time. design.md §3.12c is the one full description (every step, line and
+# signal; the live switch's own: §3.12d).
+#
+# tower-config edit [--base ID] [FILE]   site/FILE (default system.conf) edited as visudo: ${EDITOR:-vi} on a copy, a
+#                                        check build of site/ holding it (on ID's base when given), then written
+# tower-config boot [--base ID] [--dry-run]   site/ built (on ID's base when given) as the next boot's +3 trial;
+#                                        refused, --dry-run too, without the pool bless wants (gen.sh's gen_no_pool)
+# tower-config switch [--dry-run] [--force] [--confirm-within DURATION]   site/ built and laid into the running root,
+#                                        kept when confirmed within DURATION (<n>s or <n>m, 10s to 60m; default 2m),
+#                                        else its timer reboots into what the stick boots next
+# tower-config confirm                   keeps the pending switch (it and switch say, before the last line, what the
+#                                        trial needs before a reboot when it lacks that pool)
+# tower-config status                    the pending switch, the generations, and site/ against the live source
+# tower-config diff [A [B]]              the site sources of A (default the live one) and B (default site/), and their
+#                                        layer manifests' path records that differ when both are generations
+# Every command refuses a stick without site/ (made before generations) and an unmounted one.
+# Writes: site/FILE (edit); through gen.sh (boot, confirm): state datasets, gen/GENID/, its entry, and gen_install's
+# prune; through switch.sh (switch): the running root ($TW_ROOT), the state dir of a pending switch and its timer.
+# Scratch under TW_SCRATCH, removed on every exit. Lines: what it writes on stdout, why it refused or failed on stderr
+# ("tower-config: MESSAGE"), each also logged (tw_log, tag config); gen.sh's, switch.sh's and the layer build's lines
+# pass through as they are.
+# Exit 0 done (switch: kept, or no longer this run's to keep, its last line says which); 3 switch: left pending, not
+# kept (yet): a confirm keeps it, or its timer reboots; 2 refused, nothing written (usage included; switch: an apply
+# that refuses, its switch dropped); 1 failed (edit, boot: a build, or a write after it began; switch: the apply, and
+# the timer reboots into FROM soon, or before any live write: "…: nothing written, and no reboot comes"; "not kept:
+# the host is rebooting into FROM"); 129, 130, 131, 143 a HUP, INT, QUIT (a Ctrl-\), TERM, but where §3.12c says
+# otherwise (switch's steps 6 to 8 and its prompt; boot's and confirm's write once its entry is written), and a
+# build's own signal code (129 to 159) that ended its shell alone.
+# Knobs: lib.sh's roots (TW_STICK, TW_RUN, TW_ETC, TW_PROC, TW_HDDSRC, ...); TW_LIB (lib.sh; gen.sh, site.sh, switch.sh,
+# its parts switch-timer.sh and layer.sh, and site.sh's TW_SYSCONF_AWK, sysconf.awk, are read from its dir); TW_ROOT
+# (empty: /) the running root a switch writes; TW_SCRATCH (/var/tmp/toweros); EDITOR (vi); gen.sh's TW_GEN_MIN_MEM_KB
+# and TW_GEN_LAYER_BUILD; switch.sh's TW_SW_INSTALL; TW_TODAY (gen_mint).
+# shellcheck disable=SC2015 # every `A && B || C` here means C unless both hold
+TW_LIB=${TW_LIB:-/usr/lib/toweros/lib.sh}
+# shellcheck source=SCRIPTDIR/../../lib/toweros/lib.sh
+. "$TW_LIB"
+# shellcheck source=SCRIPTDIR/../../lib/toweros/gen.sh
+. "${TW_LIB%/*}/gen.sh"
+# shellcheck source=SCRIPTDIR/../../lib/toweros/site.sh
+. "${TW_LIB%/*}/site.sh"
+# shellcheck source=SCRIPTDIR/../../lib/toweros/switch.sh
+. "${TW_LIB%/*}/switch.sh"
+TW_TAG=config
+# site.sh's parser beside the libraries: a switch's classification parses the system.conf of both roots
+TW_SYSCONF_AWK=${TW_SYSCONF_AWK:-${TW_LIB%/*}/sysconf.awk}
+
+S=$TW_STICK
+SITE=$S/site
+V=$S/toweros
+# a switch that is not kept (design §3.12c's step 7): its timer's deadline brought in to this many seconds from then
+NOTKEPT_S=30
+USAGE='usage: tower-config edit [--base ID] [FILE] | boot [--base ID] [--dry-run] | switch [--dry-run] [--force] [--confirm-within DURATION] | confirm | status | diff [A [B]]'
+
+say() { printf '%s\n' "$*"; tw_log "$TW_TAG" "$*"; }
+refuse() { printf 'tower-config: %s\n' "$*" >&2; tw_log "$TW_TAG" "refused: $*"; exit 2; }
+fail() { ended 1 "$@"; }
+# ended RC MSG: the build ended by a signal its own shell alone got (a kill of it by hand, say; one to this run too ends
+# it at once, by its trap, before gen_build's code is read): said and logged as a failure, its code kept (fail's is 1)
+ended() { _ec=$1; shift; printf 'tower-config: %s\n' "$*" >&2; tw_log "$TW_TAG" "failed: $*"; exit "$_ec"; }
+# built RC TAIL [WHAT [FTAIL]]: gen_build's RC on the caller's base $b, each line ending "nothing written" and TAIL:
+# 0 goes on; 2 refuses "WHAT does not build on B: …" (WHAT site/ by default); 3, B's preflight refusing this host (R194:
+# another base checks the host before it builds, its lines said), refuses "the preflight of B refused this host (its
+# lines above say why): …"; 129, or 130 to 159 (a signal to the build's own shell), ended "the build of site/ on B was
+# ended by a signal (rc RC): …"; any other fails "the build of site/ on B failed (rc RC): …". These last two end in
+# FTAIL instead, when it is given (the libraries' subshells assign a b of their own: SC2031)
+# shellcheck disable=SC2031
+built() {
+	case $1 in
+	0) ;;
+	2) refuse "${3:-site/} does not build on $b: nothing written$2" ;;
+	3) refuse "the preflight of $b refused this host (its lines above say why): nothing written$2" ;;
+	129 | 1[3-5][0-9]) ended "$1" "the build of site/ on $b was ended by a signal (rc $1): nothing written${4-$2}" ;;
+	*) fail "the build of site/ on $b failed (rc $1): nothing written${4-$2}" ;;
+	esac
+}
+
+# The scratch dir goes on every exit, and the stick is remounted ro once a run made it rw. busybox ash runs an
+# EXIT-only trap on neither HUP nor TERM, but it does run the EXIT trap when a signal trap exits [E41]. Once the run is
+# ending, nothing cuts its cleanup: a second signal (an impatient second key) is ignored, by the rm, sync and mount it
+# runs too, and the first one's code stays. QUIT (a Ctrl-\) ends a run as INT does: the shell would else ignore it, as
+# busybox ash's always does, and go on after a build or a check whose subshell it killed
+s='' rw=''
+cleanup() {
+	tw_sig_ignore
+	[ -z "$s" ] || rm -rf "$s"
+	if [ -n "$rw" ]; then stick_sync; stick_ro; fi
+}
+trap cleanup EXIT
+tw_sig_exits
+
+# stick: the stick is mounted and keeps a site source; run = the running generation
+stick() {
+	mountpoint -q "$S" || refuse "the stick is not mounted at $S"
+	[ -d "$SITE" ] || refuse "this stick predates generations: make a new stick (README §4)"
+	run=$(booted_id) || refuse "no running id (no LoaderEntrySelected, no TOWEROS_ID in $TW_ETC/toweros-manifest)"
+}
+
+# scratch: s = a new dir under TW_SCRATCH
+scratch() {
+	r=${TW_SCRATCH:-/var/tmp/toweros}
+	mkdir -p "$r" && s=$(mktemp -d "$r/config.XXXXXX") || refuse "cannot make a scratch dir under $r"
+}
+
+# run_base: bdir = the running generation's base on the stick
+run_base() {
+	bdir=$V/$(gen_base "$run")
+	[ -d "$bdir" ] || refuse "the running generation's base is not on the stick: $bdir"
+}
+
+# live_id: the live generation, the running root's TOWEROS_ID: the booted one's, or a switch's since; the booted one
+# ($run) when it does not read as an id
+live_id() {
+	l=$(manifest_get TOWEROS_ID) && _tw_is_id "$l" || l=$run
+	echo "$l"
+}
+
+# no_switch WHAT: refuses while a switch is pending, with gen.sh's gen_switch_pending's line, WHAT its TAIL: "a switch
+# is pending (ID): WHAT" when it applied and its timer runs, its reboot not begun
+no_switch() {
+	sw_pending || return 0
+	! w=$(gen_switch_pending "$1") || refuse "$w"
+}
+
+# ---------------------------------------------------------------- edit
+cmd_edit() {
+	base='' f=''
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--base) [ $# -ge 2 ] || refuse "$USAGE"; base=$2; shift 2 ;;
+		-*) refuse "$USAGE" ;;
+		*) [ -z "$f" ] || refuse "$USAGE"; f=$1; shift ;;
+		esac
+	done
+	f=${f:-system.conf}
+	stick
+	case /$f/ in //* | */../*) refuse "not a path inside site/: $f" ;; esac
+	case $f in */) refuse "not a file name: $f" ;; esac
+	# the path as find names it, which the lines say: one leading ./ dropped, any other . part or a // refused
+	case /${f#./}/ in *//* | */./*) refuse "not a plain path inside site/ (a . part or a //): $f" ;; esac
+	f=${f#./}
+	# the name as the stick's vfat looks it up, its case and trailing dots aside
+	n=$(printf '%s' "${f##*/}" | tr '[:upper:]' '[:lower:]')
+	n=${n%"${n##*[!.]}"}
+	case $n in ._* | .ds_store | *.tower-config.tmp) refuse "no build reads site/$f (gen_site_copy leaves it out)" ;; esac
+	dst=$SITE/$f
+	[ ! -d "$dst" ] || refuse "site/$f is a directory"
+	if [ -z "$base" ]; then
+		run_base
+	elif _tw_is_id "$base" && [ -d "$V/$base" ]; then
+		bdir=$V/$base
+	elif _tw_is_id "$base" && [ -d "$TW_HDDSRC/$base" ]; then
+		bdir=$TW_HDDSRC/$base
+	else
+		refuse "base $base is neither on the stick nor in $TW_HDDSRC"
+	fi
+	b=${bdir##*/}
+	! w=$(gen_site_lost "$SITE") || refuse "$w; nothing written"
+	! w=$(gen_cut_install) || refuse "$w; nothing written"
+
+	# the copy, and the original's hash: the write refuses a site/FILE that changed meanwhile
+	e=$TW_RUN/toweros/edit.$$
+	c=$e/${f##*/}
+	mkdir -p "$TW_RUN/toweros" && mkdir -m 0700 "$e" || refuse "cannot make $e"
+	if [ -e "$dst" ]; then
+		cp "$dst" "$c" || refuse "cannot copy site/$f to $e; on an I/O error of the stick, $(stick_fat_said)"
+	else
+		# (`command`: busybox ash exits at a failed redirection of :, a special builtin)
+		command : > "$c" || refuse "cannot make $c"
+	fi
+	h0=$(hash_of "$dst")
+	# Ctrl-C and Ctrl-\ belong to the editor: a handler (not an ignore, which the editor would inherit) keeps them
+	# from ending this run meanwhile
+	trap : INT QUIT
+	# shellcheck disable=SC2086 # EDITOR may be a command and its words
+	${EDITOR:-vi} "$c"
+	erc=$?
+	trap 'exit 130' INT
+	trap 'exit 131' QUIT
+	[ "$erc" -eq 0 ] || refuse "the editor exited with rc $erc: nothing written; your edit is kept in $c"
+	# from here on, a dropped session must not end the run halfway (as in gen.sh): a failed write to it just fails
+	trap '' PIPE
+	if { [ -e "$dst" ] && cmp -s "$c" "$dst"; } || { [ ! -e "$dst" ] && [ ! -s "$c" ]; }; then
+		rm -rf "$e"
+		printf 'site/%s unchanged: nothing written\n' "$f"
+		exit 0
+	fi
+
+	# the check: site/ with the edited file, built on the base
+	scratch
+	gen_site_copy "$SITE" "$s/site" && mkdir -p "$(dirname "$s/site/$f")" && cp "$c" "$s/site/$f" ||
+		refuse "cannot copy site/ into $s: nothing written; your edit is kept in $c"
+	gen_build --check "$bdir" "$s/site" "$(gen_mint)" "$s/out"
+	built "$?" "; your edit is kept in $c" "site/$f"
+
+	# the write, under the lock (lib.sh's tw_stick_fd), rw for it alone
+	mkdir -p "$TW_RUN/toweros"
+	tw_stick_fd ||
+		refuse "another stick writer is running (cannot open the lock): nothing written; your edit is kept in $c"
+	flock -n 9 || refuse "another stick writer is running: nothing written; your edit is kept in $c"
+	[ "$(hash_of "$dst")" = "$h0" ] ||
+		refuse "site/$f changed during the edit: nothing written; your edit is kept in $c"
+	# a cut write's leftovers. One that may be its file's only text (gen.sh's gen_site_lost) refuses, here again under
+	# the lock. A vfat rename writes the new name before it removes the old [E30]: a leftover holding its file's very
+	# bytes is that file's clusters under a second name, and removing it would free them, so it stays (no build reads
+	# it); any other is a cut copy with clusters of its own, or empty with none, pruned (gen_install prunes its *.tmp so)
+	! w=$(gen_site_lost "$SITE") || refuse "$w; nothing written; your edit is kept in $c"
+	# (and no write while a cut install's leftover may name free clusters, which this write could be given)
+	! w=$(gen_cut_install) || refuse "$w; nothing written; your edit is kept in $c"
+	tmp=$dst.tower-config.tmp
+	# (`command`: busybox ash exits at a failed redirection of :, a special builtin)
+	command : > "$e/prune" && command : > "$e/keep" && command : > "$e/twin" ||
+		refuse "cannot write in $e: nothing written; your edit is kept in $c"
+	# an edit of a kept leftover's file, or of the leftover, refuses under any name vfat takes for either (its case,
+	# trailing dots, an 8.3 name): told as files (test -ef), not as names
+	find "$SITE" -type f -name '*.tower-config.tmp' | while IFS= read -r l; do
+		o=${l%.tower-config.tmp}
+		if [ -s "$l" ] && [ -f "$o" ] && cmp -s "$l" "$o"; then
+			echo "$l" >> "$e/keep"
+			# shellcheck disable=SC3013 # BusyBox ash's test has -ef
+			if [ "$o" -ef "$dst" ] || [ "$l" -ef "$dst" ]; then echo "$l" >> "$e/twin"; fi
+		else
+			echo "$l" >> "$e/prune"
+		fi
+	done
+	if [ -s "$e/twin" ]; then
+		l=$(head -n 1 "$e/twin")
+		o=${l%.tower-config.tmp}
+		refuse "${l#"$S"/} names ${o#"$S"/}'s clusters, a cut write's second name [E30]: nothing written; your edit is kept in $c (fsck.vfat on the pulled stick repairs it)"
+	fi
+	rw=1
+	stick_rw || refuse "cannot remount $S rw: nothing written; your edit is kept in $c"
+	if [ -s "$e/prune" ]; then
+		say "pruning from site/: $(while IFS= read -r l; do printf '%s ' "${l#"$SITE"/}"; done < "$e/prune")"
+		while IFS= read -r l; do
+			stick_ordered rm -f "$l" || {
+				stick_sync
+				fail "could not prune $l: site/$f not written; your edit is kept in $c$(stick_gone_said)"
+			}
+		done < "$e/prune"
+		stick_sync
+	fi
+	while IFS= read -r l; do
+		o=${l%.tower-config.tmp}
+		say "${l#"$S"/} is kept: it holds ${o#"$S"/}'s very bytes, a cut write's second name for its clusters [E30]; no build reads it (fsck.vfat on the pulled stick drops it)"
+	done < "$e/keep"
+	# (lib.sh's stick_ordered and stick_mv: a cut leaves the old file or the new one, never a name on free clusters)
+	if ! { stick_ordered put_tmp && stick_sync && stick_mv "$tmp" "$dst"; }; then
+		stick_ordered rm -f "$tmp"
+		fail "cannot write site/$f; your edit is kept in $c$(stick_gone_said)"
+	fi
+	rm -rf "$e"
+	say "site/$f written (it builds on $b)"
+}
+
+# put_tmp: cmd_edit's $tmp, its dir made when a new one, from its $c
+put_tmp() { mkdir -p "${dst%/*}" && cp "$c" "$tmp"; }
+
+# hash_of FILE: its sha256, or nothing when it does not exist
+hash_of() { [ ! -e "$1" ] || sha256sum < "$1" | cut -d' ' -f1; }
+
+# ---------------------------------------------------------------- boot
+cmd_boot() {
+	trap '' PIPE
+	base='' dry=''
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--base) [ $# -ge 2 ] || refuse "$USAGE"; base=$2; shift 2 ;;
+		--dry-run) dry=1; shift ;;
+		*) refuse "$USAGE" ;;
+		esac
+	done
+	stick
+	no_switch 'tower-config confirm keeps it, or wait for the reboot'
+	if [ -z "$base" ]; then
+		run_base
+	else
+		_tw_is_id "$base" && [ -d "$V/$base" ] ||
+			refuse "base $base is not on the stick: install it with tower-update $base"
+		bdir=$V/$base
+	fi
+	b=${bdir##*/}
+	# before the build, and a dry run's too: bless would fail this trial, whatever the site holds
+	! w=$(gen_no_pool "tower-config boot${base:+ --base $base}") || refuse "$w"
+	scratch
+	id=$(gen_mint)
+	gen_build "$bdir" "$SITE" "$id" "$s/out"
+	built "$?" ''
+	gen_site_note "$SITE" "$id"
+	if [ -n "$dry" ]; then
+		printf "dry run: would write gen/%s/ and %s+3.conf on base %s, the next boot's trial; nothing written\n" \
+			"$id" "$id" "$b"
+		exit 0
+	fi
+	gen_datasets "$s/out" || exit
+	# the write (unkept): the writer traps HUP, INT, QUIT and TERM itself until its entry is written (its 129, 130,
+	# 131 or 143 passes on) and ignores them from there on; this run does too (lib.sh's tw_sig_hold), so that once the
+	# entry is written a signal no longer cuts the last line (and a subshell after it inherits the ignore)
+	tw_sig_hold
+	gen_install --replace "$bdir" "$s/out" "$id" || exit
+	tw_sig_unhold
+	say "next boot: $id (trial)"
+	exit 0
+}
+
+# ---------------------------------------------------------------- switch
+# window DURATION: win = its seconds, wtxt = the prompt's words for it; refused unless <n>s or <n>m, 10 s to 60 min
+window() {
+	case $1 in
+	*s) n=${1%s} wtxt=s ;;
+	*m) n=${1%m} wtxt=min ;;
+	*) n='' ;;
+	esac
+	# lib.sh's tw_int: digits only, leading zeros dropped; at most 4 digits before any arithmetic
+	n=$(tw_int "$n") && [ ${#n} -le 4 ] || refuse "--confirm-within $1: give <n>s or <n>m, from 10s to 60m"
+	if [ "$wtxt" = min ]; then win=$((n * 60)); else win=$n; fi
+	[ "$win" -ge 10 ] && [ "$win" -le 3600 ] || refuse "--confirm-within $1: give <n>s or <n>m, from 10s to 60m"
+	wtxt="$n $wtxt"
+}
+
+# drop DIR: the pending switch's DIR taken away whole (switch.sh's sw_drop, as DIR.dropped.PID; its timer finds it gone
+# and ends, nothing done); sw_drop's rc: 0 done, 2 DIR still pends (the rename failed), 1 only DIR.dropped.PID is left
+drop() { sw_drop "$1" dropped -T; }
+
+# unwritten MESSAGE: a switch failed before any live write, rc 1: "MESSAGE: nothing written, and no reboot comes"
+unwritten() { fail "$*: nothing written, and no reboot comes"; }
+
+# leftover WHY: a switch dropped (no switch pends, nothing reboots) whose renamed dir cannot be removed, rc 1. It and
+# notkept read cmd_switch's d, live, id and from (the libraries' subshells assign their own: SC2031)
+# shellcheck disable=SC2031
+leftover() { fail "$*: $live → $id is dropped, but $d.dropped.$$ cannot be removed"; }
+
+# notkept WHY: the pending switch marked failed, its deadline brought in to NOTKEPT_S from now (when that is sooner:
+# sw_arm, which moves none once the timer's reboot has begun), then rc 1: "WHY: LIVE → GENID is not kept; " and
+# reboot_line's words, read after the re-arm (design §3.12c's step 7). A mark that cannot be made is said by the shell,
+# and the run goes on to the line (command: a failed redirection of :, a special builtin, would end the shell); so is a
+# re-arm that fails, and the line names the deadline the timer keeps
+# shellcheck disable=SC2031
+notkept() {
+	command : > "$d/failed"
+	n_x=$(tw_switch_deadline "$d") && n_u=$(tw_uptime) && [ "$n_x" -le $((n_u + NOTKEPT_S + 1)) ] ||
+		sw_arm "$d" "$NOTKEPT_S"
+	fail "$*: $live → $id is not kept; $(reboot_line)"
+}
+# reboot_line [SOON]: what the pending switch's timer does, read now, in design §3.12c's words (step 7's; with SOON, the
+# prompt's, step 8): FROM and AT DIR's, FROM cmd_switch's when DIR's does not read
+# shellcheck disable=SC2031
+reboot_line() {
+	r_f=$(tw_switch_get from) || r_f=$from
+	if tw_switch_rebooting; then
+		echo "the host is rebooting into $r_f"
+	elif [ -n "${1:-}" ] && tw_switch_timer; then
+		echo "otherwise the host reboots into $r_f"
+	else
+		tw_switch_reboots "$r_f"
+	fi
+}
+
+# outside wait|detach FN ARG…: in a subshell, which it ends (exec): FN ARG… run by a new sh that sources the libraries
+# (TW_LIB its $1; TW_SYSCONF_AWK, set here, exported; the TW_* a caller exported pass through), started as design
+# §3.12c's step 6 says: the timer (sw_timer) lib.sh and switch-timer.sh alone, the rest lib.sh, gen.sh, site.sh and
+# switch.sh. wait: setsid exec'd, so the caller waits for FN and has its rc (a subshell leads no process group: setsid
+# needs no fork). detach: a second setsid, then a session's leader, forks FN out and ends at once (an & would leave INT
+# and QUIT ignored for good: an sh cannot trap a signal ignored when it starts)
+outside() {
+	trap - HUP INT QUIT TERM PIPE TSTP TTIN TTOU
+	export TW_SYSCONF_AWK
+	o_w=$1
+	shift
+	# shellcheck disable=SC2016 # the new sh expands them
+	o_l='. "${1%/*}/gen.sh" && . "${1%/*}/site.sh" && . "${1%/*}/switch.sh"'
+	# shellcheck disable=SC2016
+	[ "$1" != sw_timer ] || o_l='. "${1%/*}/switch-timer.sh"'
+	set -- sh -c "TW_LIB=\$1 && . \"\$1\" && $o_l && shift && \"\$@\"" sh "$TW_LIB" "$@"
+	[ "$o_w" = wait ] || set -- setsid "$@"
+	exec setsid "$@"
+}
+
+# summary PLAN: the switch's summary, from sw_classify's PLAN: "module M" each, "1 path" or "N paths", the actions in
+# the plan's order, then "file /P" each, joined by commas
+summary() {
+	LC_ALL=C awk '
+	function add(x) { o = o (o == "" ? "" : ", ") x }
+	$1 == "module" { m[++nm] = "module " substr($0, 8) }
+	$1 == "write" { nw++ }
+	$1 == "file" { f[++nf] = "file /" substr($0, 6) }
+	$1 == "hostname" { a[++na] = "hostname" }
+	$1 == "sysctl" { a[++na] = "sysctl /" substr($0, 8) }
+	$1 == "dataset" { a[++na] = "dataset " $2 }
+	$1 == "start" || $1 == "start-hdd" { a[++na] = $2 " start" }
+	$1 == "reload" { a[++na] = $2 " reload" }
+	$1 == "restart" || $1 == "restart-full" { a[++na] = $2 " restart" }
+	END {
+		for (i = 1; i <= nm; i++) add(m[i])
+		add((nw + 0) (nw == 1 ? " path" : " paths"))
+		for (i = 1; i <= na; i++) add(a[i])
+		for (i = 1; i <= nf; i++) add(f[i])
+		print o
+	}' "$1"
+}
+
+cmd_switch() {
+	# as boot: a dropped session must not end the run halfway, here amid the live writes
+	trap '' PIPE
+	dry='' force='' w=2m
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--dry-run) dry=1; shift ;;
+		--force) force=1; shift ;;
+		--confirm-within) [ $# -ge 2 ] || refuse "$USAGE"; w=$2; shift 2 ;;
+		*) refuse "$USAGE" ;;
+		esac
+	done
+	window "$w"
+	stick
+	d=$(tw_switch_dir)
+	# the running root: R the prefix of its paths, L switch.sh's LIVE argument
+	R=${TW_ROOT:-} L=${TW_ROOT:-/}
+	runman=$R/etc/toweros/layer.manifest
+
+	# 1: the checks, nothing written
+	[ -f "$S/loader/entries/$run.conf" ] ||
+		refuse "$run is a trial bless has not kept yet: wait for bless, or tower-config boot"
+	no_switch 'tower-config confirm keeps it'
+	mkdir -p "$TW_RUN/toweros"
+	tw_stick_fd || refuse "another stick writer is running (cannot open the lock)"
+	flock -n 9 || refuse "another stick writer is running"
+	# again under the lock, under which a switch makes its state dir
+	no_switch 'tower-config confirm keeps it'
+	run_base
+	b=${bdir##*/}
+	live=$(live_id)
+	# gen_install's rule, narrowed: an untried trial on the running base is none (the confirm replaces it: --replace)
+	# only when it is the live generation's, a kept switch's own, which is what runs. Any other one, a tower-config boot
+	# trial above all, may carry the very change: a switch left unconfirmed would reboot into it
+	f=$(gen_trial_pending --id "$live" "$b") &&
+		refuse "a trial is pending: $f: reboot into it first, or replace it with tower-config boot"
+	# gen_install's twin rule too: its --switch, the confirm, would refuse a twin after the live apply
+	gen_twins_said tower-config || exit 2
+	from=$(sw_next_boot) ||
+		refuse "no entry on the stick would boot next: a switch left unconfirmed would have nothing to reboot into"
+	gen_site_same "$SITE"
+	case $? in
+	0) refuse "site/ holds what $live runs: nothing to switch" ;;
+	1) ;;
+	*) refuse "cannot hold site/ to the live source in $TW_ETC/toweros/site/: nothing written" ;;
+	esac
+
+	# 2: the build on the running base, its layer unpacked
+	scratch
+	id=$(gen_mint)
+	gen_build "$bdir" "$SITE" "$id" "$s/out"
+	built "$?" '' site/ ', and no reboot comes'
+	mkdir "$s/stage" && _gen_unpack "$s/out/layer.cpio.zst" "$s/stage" ||
+		unwritten "cannot unpack the layer of $id into $s/stage"
+
+	# 3: what the change does live, or why it takes a reboot (switch.sh's lines first)
+	sw_classify "$runman" "$s/out/layer.manifest" "$L" "$s/stage" > "$s/plan"
+	case $? in
+	0) ;;
+	2) refuse 'the change takes a reboot: tower-config boot writes it for the next boot' ;;
+	*) unwritten 'cannot tell what the change does live (the line above)' ;;
+	esac
+
+	# 4: every write the apply makes can be made (a failure the apply would meet after the timer is armed, which would
+	# reboot the host: refused now, --force or not); then the live files the change writes, held to what the running
+	# generation laid there
+	sw_writable "$s/plan" "$L"
+	case $? in
+	0) ;;
+	1) refuse 'the live root cannot take the change (the lines above): tower-config boot writes it for the next boot' ;;
+	*) refuse 'cannot check that the live root takes the change (the line above): nothing written' ;;
+	esac
+	ed=$(sw_hand_edits "$s/plan" "$runman" "$bdir/rootfs.cpio.zst" "$L")
+	case $? in
+	0) ;;
+	1)
+		ed=$(printf '%s\n' "$ed" | tr '\n' ' ')
+		ed=${ed% }
+		[ -n "$force" ] || refuse "edited by hand: $ed: tower-config switch --force overwrites them, or edit site/ to match"
+		if [ -n "$dry" ]; then echo "dry run: would overwrite hand edits: $ed"; else say "overwriting hand edits: $ed"; fi
+		;;
+	*) refuse 'cannot check the live files for hand edits (the line above): nothing written' ;;
+	esac
+	sum=$(summary "$s/plan")
+
+	# 5
+	if [ -n "$dry" ]; then
+		printf 'dry run: %s → %s: %s; nothing written\n' "$live" "$id" "$sum"
+		exit 0
+	fi
+
+	# 6: the pending switch, then its timer, before the first live write. Until the prompt the deadline allows 300 s
+	# more for the apply and the effects: a short window must not reboot the host in their midst
+	tw_uptime > /dev/null || refuse "cannot read the uptime in $TW_PROC/uptime: no timer could be armed; nothing written"
+	# the switch's nonce, the kernel's random uuid: into DIR/nonce, and its timer's argument, which serves only the dir
+	# that holds it (switch.sh's sw_timer). A late timer of a switch dropped before (one that did not announce itself
+	# in time) then never takes this one for its own: a dropped switch leaves nothing that makes the next id another
+	nonce=$(cat "$TW_PROC/sys/kernel/random/uuid" 2> /dev/null)
+	case $nonce in
+	'' | *[!0-9a-f-]*)
+		refuse "cannot read a uuid in $TW_PROC/sys/kernel/random/uuid: no timer could be armed; nothing written"
+		;;
+	esac
+	command -v setsid > /dev/null || refuse 'setsid is missing: no timer could be armed; nothing written'
+	# From here to the lock's release neither the terminal's signals nor a TERM end or stop the run (lib.sh's
+	# tw_sig_hold): a dropped session's HUP (to the whole foreground group, the tools running included), a Ctrl-C, a
+	# Ctrl-\ or a TERM would leave a state dir with no timer, a root half written, or a switch a confirm refuses; a
+	# stopped run would hold the stick lock until the timer's reboot. The timer and the effects run through outside
+	# (above), out of the terminal's reach: an ignored INT would not keep a Ctrl-C from openrc-run, which catches it
+	tw_sig_hold
+	t=$d.tmp
+	# a leftover of a switch cut short: only a switch, under the stick lock, makes one
+	rm -rf "$t"
+	{
+		mkdir "$t" && echo "$id" > "$t/id" && echo "$nonce" > "$t/nonce" && echo "$live" > "$t/live" &&
+			echo "$from" > "$t/from" && echo "$bdir" > "$t/base" && sw_arm "$t" $((win + 300)) &&
+			mv "$s/out" "$t/gen" && mv "$s/stage" "$t/stage" && cp "$s/plan" "$t/plan" && mv -T "$t" "$d"
+	} || {
+		rm -rf "$t"
+		unwritten "cannot write the pending switch into $t"
+	}
+	# the timer, detached in a session of its own, outlives this run (sw_timer)
+	(outside detach sw_timer "$d" "$nonce") < /dev/null > /dev/null 2>&1 9>&-
+	# the timer announces itself once it waits (switch.sh's DIR/timer, its pid and start time): up to 5 s for one that
+	# lib.sh's tw_switch_timer holds to a running process, polled. None: nothing is applied yet, so the switch is
+	# dropped
+	n=0
+	until tw_switch_timer; do
+		n=$((n + 1))
+		if [ "$n" -gt 50 ]; then
+			drop "$d"
+			case $? in
+			0) unwritten 'the timer did not start within 5 s, so nothing was applied' ;;
+			1) leftover 'the timer did not start within 5 s, so nothing was applied' ;;
+			*)
+				fail "the timer did not start within 5 s, and $d cannot be removed: nothing applied;" \
+					"tower-config boot and tower-update refuse until a reboot"
+				;;
+			esac
+		fi
+		sleep 0.1
+	done
+	# what is applied, and what comes unless it is kept, before the first live write (its timer runs: polled above)
+	say "applying $live → $id: $sum; unless kept, the host reboots into $from $wtxt after the prompt that follows (its timer stands at $(tw_switch_get at) for now)"
+
+	# 7: the apply and the effects under the stick lock, which what they start does not inherit
+	sw_apply "$d/plan" "$d/stage" "$d/gen/layer.manifest" "$L" 9>&-
+	case $? in
+	0) ;;
+	2)
+		# refused before any write (switch.sh's line): the switch is dropped, and its timer ends, nothing done
+		drop "$d"
+		case $? in
+		0) refuse "the apply refused (the line above): $live → $id is dropped; nothing written" ;;
+		1) leftover 'the apply refused (the line above)' ;;
+		*) notkept "the apply refused (the line above) and $d cannot be removed" ;;
+		esac
+		;;
+	*) notkept 'the apply failed' ;;
+	esac
+	# the effects, in a session of their own: no Ctrl-C reaches openrc-run amid a start. Their lines into scratch,
+	# said after them (a dead session's pipe cannot end an effect midway: they write to no pipe); logged as this run's.
+	# The deadline is re-armed before each (the window plus the allowance from its start), so that a slow one is not cut
+	(
+		export TW_TAG
+		outside wait sw_effects "$d/plan" "$L" "$d" $((win + 300))
+	) < /dev/null > "$s/effects" 2> "$s/effects.err" 9>&-
+	erc=$?
+	cat "$s/effects.err" >&2
+	cat "$s/effects"
+	# a FAILED effect does not stop the switch, but for a state dataset (sw_effects' rc 3): a module's exists before
+	# its generation is kept (§3.12c); nor for sshd (rc 4): a config it refuses (its reload, or its start, runs sshd -t
+	# first; stopped, sshd -t is run alone) would be refused by the next boot's sshd too, and the host unreachable
+	case $erc in
+	0 | 1) ;;
+	3) notkept 'a state dataset was not made (the line above)' ;;
+	4) notkept 'sshd refused the change (the line above)' ;;
+	*) notkept 'the effects did not run (the line above)' ;;
+	esac
+	# the window starts here, re-armed before applied, while no confirm can keep the switch yet; a timer whose reboot
+	# has begun (an effect slower than the window and the allowance) is not re-armed (sw_arm's rc 2): too late
+	rearmf=''
+	sw_arm "$d" "$win"
+	case $? in
+	0) ;;
+	2) notkept 'too late' ;;
+	*)
+		rearmf=1
+		tw_log "$TW_TAG" "cannot re-arm the timer of $id: it reboots at $(tw_switch_get at)"
+		;;
+	esac
+	command : > "$d/applied" || notkept 'cannot mark the switch applied'
+	exec 9>&-
+	trap 'exit 129' HUP
+	trap 'exit 143' TERM
+	tw_sig_unhold
+
+	# 8: the prompt; only an empty line (an Enter) keeps the switch. Any other line, the end of input, the time out, a
+	# Ctrl-C or a Ctrl-\ (QUIT: trapped, as the shell would else ignore it) leaves it pending. A line typed ahead,
+	# before the result was out, is no answer to it: a tty's is drained first (the boot test's switch-revert step types
+	# one ahead and expects it discarded; the unit suites drive no tty)
+	at=$(tw_switch_get at)
+	trap '[ ! -t 1 ] || echo; ending' INT QUIT
+	# shellcheck disable=SC3045 # busybox ash's read has -t, and fractions
+	if [ -t 0 ]; then while read -r -t 0.01 _; do :; done; fi
+	say "$live → $id: $sum"
+	# a timer that began its reboot after sw_arm's check (its deadline read before the re-arm): no prompt, the run
+	# ends as one not kept does
+	! tw_switch_rebooting || ending
+	if [ -n "$rearmf" ]; then
+		printf 'press Enter by %s to keep it; %s\n' "$at" "$(reboot_line soon)"
+	else
+		printf 'press Enter within %s to keep it; %s\n' "$wtxt" "$(reboot_line soon)"
+	fi
+	# the time it waits: what is left to the deadline the timer keeps (DIR/deadline as it reads it, lib.sh's
+	# tw_switch_deadline, in uptime seconds, less the second sw_arm adds), read now, after the steps since the re-arm,
+	# whether that re-arm failed or not: never past it; the window when they do not read
+	rwin=$win
+	if e_x=$(tw_switch_deadline "$d") && e_u=$(tw_uptime); then
+		rwin=$((e_x - e_u - 1))
+		[ "$rwin" -ge 1 ] || rwin=1
+	fi
+	# shellcheck disable=SC3045
+	if IFS= read -r -t "$rwin" ans; then
+		trap 'exit 130' INT
+		trap 'exit 131' QUIT
+		[ -z "$ans" ] || ending '' 'only an empty line (Enter) keeps it'
+		# the confirm, then the last line, whatever signal comes: the writer's own traps end it before its entry on an
+		# INT, a QUIT or a TERM (not kept, said), never on a HUP (switch.sh's _sw_writer: a dropped session does not
+		# undo the Enter), and a signal after it no longer cuts the kept line
+		tw_sig_ignore
+		sw_confirm "$id" "$nonce" && {
+			pool_note
+			say "kept: next boot: $id (trial)"
+			exit 0
+		}
+		ending "$?"
+	fi
+	trap 'exit 130' INT
+	trap 'exit 131' QUIT
+	ending
+}
+
+# pool_note: a kept switch's trial without the pool bless wants (gen_no_pool): said before the last line, as nothing
+# else stands between it and the reboot that fails it
+pool_note() { ! w=$(gen_no_pool 'tower-config boot') || say "note: do not reboot yet: $w"; }
+
+# ending [CONFIRMED [WHY]]: the switch's last line once no confirm of its own kept it, as design §3.12c's step 8 ends:
+# WHY said first, when given; CONFIRMED the rc of this run's confirm, which did not end 0 (1, with DIR still this
+# switch's: it wrote the entry but could not take DIR away, and its own line says DIR stays). It reads cmd_switch's id,
+# nonce, at and from
+ending() {
+	[ -z "${2:-}" ] || say "$2"
+	e_ours=''
+	[ "$(tw_switch_get nonce)" != "$nonce" ] || e_ours=1
+	if [ -e "$S/loader/entries/$id+3.conf" ]; then
+		pool_note
+		if [ "${1:-}" = 1 ] && [ -n "$e_ours" ]; then
+			say "kept: next boot: $id (trial)"
+		else
+			say "kept (by another session): next boot: $id (trial)"
+		fi
+		exit 0
+	fi
+	if [ -z "$e_ours" ]; then
+		if sw_pending; then
+			say "the pending switch is $(tw_switch_get id || echo '?'): another session kept or ended this one;" \
+				'tower-config status'
+		else
+			say 'no switch is pending: another session kept or ended it; tower-config status'
+		fi
+		exit 0
+	fi
+	e_x=$(tw_switch_get from) && from=$e_x
+	if tw_switch_rebooting; then
+		say "not kept: the host is rebooting into $from"
+		exit 1
+	fi
+	if tw_switch_timer; then
+		e_x=$(tw_switch_get at) && at=$e_x
+		say "pending: tower-config confirm keeps it until $at; otherwise the host reboots into $from"
+	else
+		say 'pending: tower-config confirm keeps it; no timer: reboot to end it'
+	fi
+	exit 3
+}
+
+# ---------------------------------------------------------------- confirm
+cmd_confirm() {
+	trap '' PIPE
+	[ $# -eq 0 ] || refuse "$USAGE"
+	stick
+	sw_pending || refuse 'no switch is pending'
+	id=$(tw_switch_get id)
+	# as boot's write (lib.sh's tw_sig_hold): the writer's own traps end it before its entry on an INT, a QUIT or a
+	# TERM (its code passes on), never on a HUP (switch.sh's _sw_writer); a signal after it no longer cuts the kept line
+	tw_sig_hold
+	sw_confirm "$id" || exit
+	pool_note
+	tw_sig_unhold
+	say "kept: next boot: $id (trial)"
+	exit 0
+}
+
+# ---------------------------------------------------------------- status
+cmd_status() {
+	[ $# -eq 0 ] || refuse "$USAGE"
+	stick
+	all=$(entries_list) || refuse "the stick has no loader/entries"
+	live=$(live_id)
+	if sw_pending; then
+		pb=$(tw_switch_get base)
+		# read once: a switch that becomes applied meanwhile gets one line, not two halves
+		st=$(tw_switch_state)
+		w="$st switch, live:"
+		[ "$st" != applied ] || w='pending switch, live:'
+		if tw_switch_rebooting; then
+			# the timer's reboot has begun: no confirm, no time (a deadline re-armed since changes nothing)
+			w="$w the host is rebooting into $(tw_switch_get from)"
+		elif ! tw_switch_timer; then
+			# the dir outlived its timer (killed, or it gave up: why in DIR/timer-ended; or never started): no reboot
+			# comes
+			why=$(tw_switch_get timer-ended)
+			w="$w no timer${why:+ ($why)}: reboot to end it (confirm still keeps an applied one)"
+		elif [ "$st" = applied ]; then
+			w="$w confirm by $(tw_switch_get at), or the host reboots into $(tw_switch_get from)"
+		else
+			w="$w the host reboots into $(tw_switch_get from) at $(tw_switch_get at)"
+		fi
+		printf '%s base %s %s\n' "$(tw_switch_get id)" "${pb##*/}" "$w"
+	fi
+	for f in $all; do
+		entry_parse "$f"
+		if [ -z "$E_LEFT" ]; then st=blessed; elif [ "$E_LEFT" -ge 1 ]; then st=trial; else st=bad; fi
+		[ "$E_ID" = "$run" ] && st="$st running"
+		# a kept switch: its generation runs live, another one booted
+		[ "$E_ID" = "$live" ] && [ "$live" != "$run" ] && st="$st live"
+		printf '%s base %s %s\n' "$E_ID" "$(gen_base "$E_ID")" "$st"
+	done
+	gen_site_same "$SITE"
+	case $? in
+	0) echo 'site: as live' ;;
+	1) echo "site: changed since $live" ;;
+	*) echo "site: cannot compare with the live source ($TW_ETC/toweros/site/)" ;;
+	esac
+}
+
+# ---------------------------------------------------------------- diff
+# src ID: generation ID's site source, unpacked into $s/ID (once)
+src() {
+	_tw_is_id "$1" && [ -f "$S/gen/$1/layer.cpio.zst" ] && [ -f "$S/gen/$1/layer.manifest" ] ||
+		refuse "no generation $1 on the stick"
+	[ ! -d "$s/$1" ] || return 0
+	x=$s/x.$1
+	mkdir "$x" || refuse "cannot make $x"
+	# gen.sh's unpacker: a failed zstd is a failure too, not an empty tree
+	_gen_unpack "$S/gen/$1/layer.cpio.zst" "$x" 'etc/toweros/site/*' || refuse "cannot unpack $S/gen/$1/layer.cpio.zst"
+	[ -d "$x/etc/toweros/site" ] || refuse "the layer of $1 holds no site source (etc/toweros/site/)"
+	mv "$x/etc/toweros/site" "$s/$1" || refuse "cannot move the site source of $1 into $s"
+}
+
+# only P X Y: the path records of layer manifest Y that X lacks (layer.sh's layer_recs, which switch.sh sources), each
+# "path RECORD" after P, in Y's order, into scratch; refused when either cannot be read, named by cmd_diff's a and b
+# (the libraries' subshells assign their own: SC2031)
+# shellcheck disable=SC2031
+only() {
+	layer_recs "$2" > "$s/only.x" && layer_recs "$3" > "$s/only.y" ||
+		refuse "cannot read the layer manifests of $a and $b"
+	awk -F '\t' -v p="$1" 'FILENAME == ARGV[1] { x[$0] = 1; next } !($0 in x) { print p "path " $1 " " $2 }' \
+		"$s/only.x" "$s/only.y"
+}
+
+cmd_diff() {
+	[ $# -le 2 ] || refuse "$USAGE"
+	stick
+	a=${1:-} b=${2:-}
+	scratch
+	if [ -n "$a" ]; then
+		src "$a"
+	else
+		# the live generation's source as the live root holds it, what status holds site/ to: a pending switch's too,
+		# which the stick holds no gen/ of yet
+		a=$(live_id)
+		gen_site_copy "$TW_ETC/toweros/site" "$s/$a" 2> /dev/null ||
+			refuse "cannot copy the live source $TW_ETC/toweros/site/ into $s"
+	fi
+	if [ -n "$b" ]; then
+		src "$b"
+	else
+		b=site
+		gen_site_copy "$SITE" "$s/site" || refuse "cannot copy site/ into $s"
+	fi
+	(cd "$s" && diff -r "$a" "$b")
+	[ $? -le 1 ] || refuse "diff -r of $a and $b failed"
+	[ "$b" != site ] || return 0
+	only '- ' "$S/gen/$b/layer.manifest" "$S/gen/$a/layer.manifest"
+	only '+ ' "$S/gen/$a/layer.manifest" "$S/gen/$b/layer.manifest"
+}
+
+case ${1:-} in
+edit | boot | switch | confirm | status | diff)
+	cmd=$1
+	shift
+	"cmd_$cmd" "$@"
+	;;
+*) refuse "$USAGE" ;;
+esac

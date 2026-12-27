@@ -1,0 +1,33 @@
+tower-health 1
+now E
+host toweros
+os toweros toweros-20261010.1
+boot_id 6b1e4c7a-2f0d-4d8e-9a51-0c3f7e2b9d14
+uptime_s 7200
+mem_total_kb 32000000
+mem_avail_kb 4000000
+oom_kill 0
+mce_lines 0
+zpool_x healthy
+pool nvme ONLINE 1200000000000 650000000000 -
+toweros_built 1791028800
+toweros_inputs 1790929800
+boot_selected toweros-20261010.1.conf
+boot_trial toweros-20261010.1+2-1.conf done
+boot_entries toweros-20261010.1.conf toweros-20261003.1.conf toweros-20260901.2.conf
+loader_vars none
+cmdline_flags none
+early ok
+last_shutdown clean
+pstore_records 0
+watchdog watchdog0 active nowayout=1 timeout=360 daemon=1 identity=Software_Watchdog
+stick_check 1790827200 ok 2
+vm_backup 1790983860 ok nvme/vms/vm1/disk0
+vm_backup 1790984160 ok nvme/vms/vm3/disk0
+vm_backup 1790984580 ok nvme/vms/win 11/disk0
+smart ata-Example_HDD_16TB_EXAMPLEHDD01 ata E ok health=PASSED temp=35 realloc=0 pending=0 offline_unc=0 selftest=none
+smart ata-Example_HDD_16TB_EXAMPLEHDD02 ata E standby
+smart nvme-Example_NVMe_SSD_2TB_EXAMPLENVME01 nvme E ok health=PASSED temp=40 media_err=0 crit_warn=0x00 spare=100 spare_thresh=5 used_pct=5 selftest=none
+smart nvme-Example_NVMe_SSD_2TB_EXAMPLENVME02 nvme E ok health=PASSED temp=40 media_err=0 crit_warn=0x00 spare=100 spare_thresh=5 used_pct=5 selftest=none
+smart nvme-Example_NVMe_SSD_2TB_EXAMPLENVME03 nvme E ok health=PASSED temp=40 media_err=0 crit_warn=0x00 spare=100 spare_thresh=5 used_pct=5 selftest=none
+end

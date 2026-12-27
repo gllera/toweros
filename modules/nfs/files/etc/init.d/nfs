@@ -1,0 +1,118 @@
+#!/sbin/openrc-run
+# /etc/init.d/nfs (design §3.11b, R149; only in images with nfs=1): towerOS's NFSv4-only server, for the exports
+# the operator, or a tool of theirs, writes into /var/lib/nfs/shares.exports.
+# It replaces nfs-utils-openrc's stock script, whose depend() needs portmap and rpc.statd (NFSv3's helpers): v4 needs
+# neither (the kernel marks v4's rpcbind registration optional, rpc.mountd with -N 2 -N 3 registers nothing), so
+# rpcbind is installed and never started. nfs is in no runlevel: import-hdd starts it after the hdd import (§3.8),
+# like samba, since the shares live on the pools. Its state is persistent: /var/lib/nfs (etab, rmtab, v4recovery and
+# the shares' exports file) is the legacy dataset nvme/sys/nfs, which start_pre mounts itself (tower-state does not, so
+# a pool without it still boots and blesses) and without which nfs is refused rather than started on the RAM
+# root. The operator makes it once: zfs create -o mountpoint=legacy nvme/sys/nfs. start_pre writes, on the dataset,
+# v4recovery and v4root, rpc.statd's sm and sm.bak (unused by v4, as the apk ships them) and an empty
+# shares.exports when there is none, then links /etc/exports.d/shares.exports to it (exportfs reads every
+# /etc/exports.d/*.exports). start warns, and starts anyway, when exportfs -r exits non-zero. stop unmounts the
+# dataset after the unexport.
+# shellcheck shell=ash disable=SC2034
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=nfs
+
+: "${exportfs:=/usr/sbin/exportfs}"
+: "${mountd:=/usr/sbin/rpc.mountd}"
+: "${nfsd:=/usr/sbin/rpc.nfsd}"
+: "${statedir:=/var/lib/nfs}"
+: "${statefs:=nvme/sys/nfs}"
+: "${OPTS_RPC_NFSD:=8 -N 3}"
+: "${OPTS_RPC_MOUNTD:=-N 2 -N 3}"
+
+description="NFSv4 server (the operator's shares)"
+extra_started_commands="reload"
+
+depend() {
+	need net
+	use dns
+	after tower-state zfs-import-hdd
+}
+
+start_pre() {
+	if ! mountpoint -q "$statedir"; then
+		if ! zfs list -H -o name "$statefs" > /dev/null 2>&1; then
+			eerror "$statefs does not exist or ${statefs%%/*} is not imported: with ${statefs%%/*} imported, make it once (zfs create -o mountpoint=legacy $statefs); nfs not started on the RAM root"
+			tw_log "$TW_TAG" "$statefs does not exist or ${statefs%%/*} is not imported; nfs not started"
+			return 1
+		fi
+		if ! { mkdir -p "$statedir" && mount -t zfs "$statefs" "$statedir"; }; then
+			eerror "nfs: cannot mount $statefs on $statedir (is its mountpoint legacy?); nfs not started"
+			tw_log "$TW_TAG" "cannot mount $statefs on $statedir; nfs not started"
+			return 1
+		fi
+	fi
+	if ! grep -qs nfsd "$TW_PROC/filesystems" && ! modprobe -q nfsd; then
+		eerror "nfsd: the kernel module did not load"
+		tw_log "$TW_TAG" "nfsd module not loaded; nfs not started"
+		return 1
+	fi
+	if ! mountpoint -q "$TW_PROC/fs/nfsd"; then
+		mount -t nfsd -o nodev,noexec,nosuid nfsd "$TW_PROC/fs/nfsd" || { eerror "nfsd: cannot mount $TW_PROC/fs/nfsd"; return 1; }
+	fi
+	checkpath -d -m 0755 "$statedir/v4recovery" "$statedir/v4root" || return 1
+	checkpath -d -m 0700 -o nobody:root "$statedir/sm" "$statedir/sm.bak" || return 1
+	mkdir -p "$TW_ETC/exports.d" || return 1
+	[ -e "$statedir/shares.exports" ] || : > "$statedir/shares.exports" || return 1
+	ln -sfn "$statedir/shares.exports" "$TW_ETC/exports.d/shares.exports" ||
+		{ eerror "nfs: cannot link $TW_ETC/exports.d/shares.exports to $statedir/shares.exports"; return 1; }
+}
+
+start() {
+	ebegin "Exporting NFS directories"
+	# The exports persist across boots. A non-zero exportfs -r (an exports file it cannot read, say) still leaves
+	# the entries it took exported: a warning, not a failed start, since nfsd serving those beats no NFS at all. (A
+	# client hostname that does not resolve is skipped with "Failed to resolve" and exit 0: nfs-utils 2.6.4-r6,
+	# measured 2026-10-19.)
+	"$exportfs" -r
+	_rc=$?
+	ewend "$_rc" "exportfs -r exited $_rc (see its lines above); nfs starts with the exports it took" ||
+		tw_log "$TW_TAG" "exportfs -r exited $_rc at start; nfs started with the exports it took"
+	ebegin "Starting NFS mountd"
+	# shellcheck disable=SC2086 # the options are words
+	start-stop-daemon --start --quiet --exec "$mountd" -- $OPTS_RPC_MOUNTD
+	eend $? || { _nfs_undo; return 1; }
+	ebegin "Starting NFS daemon"
+	# shellcheck disable=SC2086
+	"$nfsd" $OPTS_RPC_NFSD
+	eend $? || { _nfs_undo; return 1; }
+}
+
+# _nfs_undo: a start that failed after start_pre leaves nothing behind. OpenRC runs no stop() for a service that
+# never reached started, so the exports, mountd and the state mount are taken down here (a later `rc-service nfs
+# start` then begins from a clean RAM root, and the dataset is not held mounted by a dead service).
+_nfs_undo() {
+	start-stop-daemon --stop --quiet --exec "$mountd" > /dev/null 2>&1
+	"$exportfs" -ua > /dev/null 2>&1
+	if mountpoint -q "$statedir"; then
+		umount "$statedir" || ewarn "nfs: cannot unmount $statedir ($statefs) after the failed start; it stays mounted"
+	fi
+	tw_log "$TW_TAG" "start failed; exports, mountd and the $statefs mount undone"
+}
+
+stop() {
+	ebegin "Stopping NFS daemon"
+	"$nfsd" 0
+	eend $?
+	ebegin "Stopping NFS mountd"
+	start-stop-daemon --stop --quiet --exec "$mountd"
+	eend $?
+	ebegin "Unexporting NFS directories"
+	"$exportfs" -ua
+	eend $?
+	_rc=$?
+	if mountpoint -q "$statedir"; then
+		umount "$statedir" || ewarn "nfs: cannot unmount $statedir ($statefs); it stays mounted"
+	fi
+	return "$_rc"
+}
+
+reload() {
+	ebegin "Re-exporting NFS directories"
+	"$exportfs" -r
+	eend $?
+}

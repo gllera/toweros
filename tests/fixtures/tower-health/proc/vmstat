@@ -1,0 +1,3 @@
+nr_free_pages 500000
+oom_kill 0
+nr_unstable 0

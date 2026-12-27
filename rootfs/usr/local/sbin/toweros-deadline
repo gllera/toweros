@@ -1,0 +1,20 @@
+#!/bin/sh
+# /usr/local/sbin/toweros-deadline: the inittab's first ::shutdown: action (design §3.5).
+# busybox init runs ::shutdown: actions in file order and waits for each, so this comes before OpenRC stops anything:
+# 1. it writes the hold flag, $TW_RUN/toweros.hold (RAM), which bless and the backstop honour (R200): the shutdown stops
+#    what they judge a trial by, its autostart guests first, and bless would mark a healthy trial bad for it (or the
+#    backstop hard-reboot the host while its guests shut down). A trial not judged by then is not judged in this boot,
+#    which costs it one try, as any boot of it that ends before its verdict.
+# 2. it SIGKILLs the watchdog daemon. Under nowayout softdog keeps counting: the whole shutdown must reach reboot(2)
+#    within ~360 s, or softdog panics and panic=10 resets the board ~10 s later (R124).
+# Always exits 0, never blocks, never syncs.
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=deadline
+# command: a failed redirection of :, a special builtin, would end the shell before wd_drop
+if { command : > "$TW_RUN/toweros.hold"; } 2> /dev/null; then
+	tw_log deadline "a shutdown begins: hold set, bless and the backstop judge no trial from here"
+else
+	tw_log deadline "cannot write $TW_RUN/toweros.hold: a trial may be judged amid this shutdown"
+fi
+wd_drop
+exit 0

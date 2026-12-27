@@ -1,0 +1,2 @@
+# towerOS (R19): apply sysctl (IPv6 off) before networking brings up lan0/br0.
+rc_before="networking"

@@ -1,0 +1,497 @@
+#!/bin/sh
+# tower-reboot: a guarded reboot of this host (R195, design §3.12e). busybox ash. Every active guest that does not
+# autostart (any state but shut off) must be off before the host reboots: a running one gets a shutdown (ACPI), one in
+# another state (paused, pmsuspended, …) is neither stopped nor woken and holds the reboot. The guests that autostart
+# are left to the reboot's libvirt-guests, as a plain reboot leaves them. Its worker does that detached, in a session of
+# its own, so that a caller inside a guest of this host (an ssh session from one) may lose its session.
+#
+# tower-reboot [--hibernate GUEST]… [--stop-timeout SECS]
+#                                      checks, then arms the worker and says so, one line naming the log: "armed (pid
+#                                      P): stopping the guests without autostart (at most SECS s), then rebooting; log:
+#                                      LOG". SECS 10 to 3600, default 600. GUEST a libvirt domain name (quote it), the
+#                                      flag repeatable: see "Hibernating" below
+# tower-reboot --status                "armed PID since TIME" (TIME the arming's, UTC) or "idle", then the log's last 5
+#                                      lines
+# tower-reboot --cancel                ends the armed worker before its reboot ("canceled: pid P ended before its
+#                                      reboot"), a TERM to its process group (a virsh call it waits on ends with it);
+#                                      the guests it stopped stay off, the ones it hibernated are started again, and
+#                                      one still going down is named as left hibernating (a line more)
+# (`tower-reboot --worker SECS [--hibernate GUEST]…` is the worker's own entry, run detached by the first form with
+# the run's lock on fd 8: not a command; without that lock it is the usage.)
+#
+# Refused, nothing done (the first form): another tower-reboot is armed; the stick lock is held (a stick writer runs); a
+# live switch is pending (gen.sh's gen_switch_pending, its line); a twin is on the stick (gen.sh's gen_twins_said, its
+# lines); this boot is a trial bless has not judged yet (R200: /run/toweros/trial, no bless-done, no hold): the guests'
+# stop may outlast bless's deadline, and bless would then mark the trial bad for an autostart guest that is off (one
+# hibernated here is at once) and reboot under a guest this never forces off. The worker, in order: it announces itself;
+# it lists the active guests without autostart (`virsh list --name --no-autostart`: the reboot's libvirt-guests would
+# shut each one down and destroy it 180 s on) and reads the state of each (`virsh domstate`): a running one gets a
+# `virsh shutdown`, once; one in another state, never: "G is STATE: no shutdown sent (…); the reboot waits for it",
+# logged once. It lists them again every TW_RB_POLL_S s (a guest started, started again after it went off, resumed or
+# woken meanwhile gets its shutdown then) until none is active, at most SECS s on the uptime: outside the shutdown's
+# softdog bound (~360 s, design §3.4), which a plain reboot's libvirt-guests waits in. Each virsh call ends within 30 s
+# (busybox's timeout: a stuck libvirtd), the time it took counted: a list that timed out failed, a state that did is
+# unknown, a shutdown that did failed (sent again at the next poll). Any still active then: "not rebooting: G still runs
+# after SECS s" (running) or "not rebooting: G is STATE after SECS s" (STATE domstate's word), a line each, or "not
+# rebooting: cannot list the guests (virsh list rc N) after SECS s", and it ends, the guests it stopped off. It never
+# destroys a guest. Then, the cancel no longer heeded, under the stick lock (a holder waited out up to 10 s, a try a
+# second: the monthly tower-stick-check, a bless rename): the refusals again (another stick writer, a switch made
+# meanwhile, a twin: "not rebooting: WHY"), and `reboot -n` (init's shutdown syncs, inside softdog's bound: a sync of
+# its own blocks on a suspended pool); then it waits out the shutdown with the stick lock and the run's held, 420 s at
+# most ("the reboot did not happen within 420 s" logged then). tower-update still never reboots.
+#
+# Hibernating (R195, amended): a GUEST named with --hibernate that runs gets `virsh dompmsuspend GUEST --target disk`
+# before the stops, hibernated whether it autostarts or not: its kernel writes its RAM to its own swap and powers off,
+# libvirt-guests starts it after the reboot if it autostarts (else the operator does) and its kernel resumes, with its
+# sessions. The reboot waits until it is shut off, at most 300 s on the uptime from the call ("not rebooting: G did not
+# hibernate within 300 s"). A dompmsuspend that fails at once (no guest agent, or one that refuses suspend-to-disk) is
+# logged and the plain rules apply to that guest (an autostart one is left to libvirt-guests, any other gets its
+# shutdown); a GUEST not running is logged and the plain rules apply too. Refused at the arming (rc 2, nothing done):
+# a GUEST that is not a defined domain (`virsh domstate` rc 1; another rc, a libvirtd that does not answer, is refused
+# too, said), or that is a guest's id or UUID, which virsh takes for its name (`virsh domname`): the worker matches
+# names. The guests are stopped once more after the hibernations ended: one started meanwhile gets its shutdown. When
+# the worker gives up without rebooting after it hibernated a guest (any "not rebooting" end), it waits for the
+# hibernations still going on (to the 300 s) and runs `virsh start` on each such guest that is shut off, so that it
+# resumes instead of staying down (logged per guest). --cancel waits for none: a guest not yet off is logged "left
+# hibernating" (it powers off by itself and stays down: start it by hand), and --cancel prints that line. Its virsh
+# calls end at their bound even after the worker stopped heeding signals, and the stick lock is let go first. The guests
+# it stopped stay off.
+#
+# Writes: $TW_RUN/toweros/reboot.pid, emptied as the worker is armed, then its announcement "PID START SINCE" (its
+# pid, its start time in clock ticks, lib.sh's proc_stat, and the arming's UTC time), " rebooting" added once its
+# reboot has begun; left as it is when it ends (a pid that no longer runs names no worker). Its flock is the run's
+# lock, which the worker holds for its life. The log: each line "<UTC time> MESSAGE" in $TW_VARLOG/toweros/reboot.log
+# and through `logger -t tower-reboot`, the refusals ("refused: …") too, the usage's not; gen.sh's lines in the kernel
+# log under tag reboot. Nothing on the stick.
+#
+# Exit: the first form 0 armed; 2 refused, nothing done (the usage included); 1 its worker did not announce itself
+# within 5 s (it may run all the same: --status says). --status 0; 2 the usage. --cancel 0 the worker ended without
+# its reboot; 2 nothing is armed; 1 too late (its reboot has begun) or it did not end within 15 s of the TERM.
+# Knobs: lib.sh's roots (TW_RUN, TW_STICK, TW_PROC, TW_VARLOG, …); TW_LIB (lib.sh; gen.sh beside it); test hooks
+# TW_RB_VIRSH (virsh) and TW_RB_REBOOT (reboot), the commands; TW_RB_POLL_S (5), the worker's poll; TW_RB_VIRSH_S
+# (30), a virsh call's bound; TW_RB_FOREGROUND=1, the worker in this process, no detach, its rc the run's: 0 its reboot
+# began (once it waited the shutdown out), 1 not rebooting, 130, 131 or 143 canceled.
+# shellcheck disable=SC2015 # every `A && B || C` here means C unless both hold
+TW_LIB=${TW_LIB:-/usr/lib/toweros/lib.sh}
+# shellcheck source=SCRIPTDIR/../../lib/toweros/lib.sh
+. "$TW_LIB"
+# shellcheck source=SCRIPTDIR/../../lib/toweros/gen.sh
+. "${TW_LIB%/*}/gen.sh"
+TW_TAG=reboot
+
+USAGE='usage: tower-reboot [--hibernate GUEST]… [--stop-timeout SECS] | --status | --cancel'
+PIDF=$TW_RUN/toweros/reboot.pid
+LOG=$TW_VARLOG/toweros/reboot.log
+RB_VIRSH=${TW_RB_VIRSH:-virsh}
+RB_REBOOT=${TW_RB_REBOOT:-reboot}
+RB_POLL=${TW_RB_POLL_S:-5}
+case $RB_POLL in '' | *[!0-9]* | 0) RB_POLL=5 ;; esac
+RB_VIRSH_S=${TW_RB_VIRSH_S:-30}
+case $RB_VIRSH_S in '' | *[!0-9]* | 0) RB_VIRSH_S=30 ;; esac
+NL='
+'
+
+# log MSG…: one line in the log and through logger; neither one failing stops the caller
+log() {
+	{ mkdir -p "${LOG%/*}" && printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; } 2> /dev/null
+	logger -t tower-reboot "$*" 2> /dev/null
+	return 0
+}
+usage() { echo "$USAGE" >&2; exit 2; }
+refuse() { printf 'tower-reboot: %s\n' "$*" >&2; log "refused: $*"; exit 2; }
+fail() { printf 'tower-reboot: %s\n' "$*" >&2; exit 1; }
+
+# armed: the pid file names a live worker: "PID START SINCE[ MARK]", PID's stat (lib.sh's proc_stat) that very process
+# (its start time), no zombie. a_pid, a_since and a_mark are the file's (empty when it does not read); rc 0 it does,
+# else 1
+armed() {
+	a_pid='' a_start='' a_since='' a_mark=''
+	{ read -r a_pid a_start a_since a_mark < "$PIDF"; } 2> /dev/null
+	case $a_pid in '' | *[!0-9]*) return 1 ;; esac
+	proc_stat "$TW_PROC/$a_pid/stat" && [ "$PS_PID" = "$a_pid" ] && [ "$PS_STATE" != Z ] && [ "$PS_START" = "$a_start" ]
+}
+
+# announced: the pid file holds a worker's announcement, whole (its third word read: armed's a_since), whether that
+# worker still runs or not; a_pid its pid
+announced() { armed || [ -n "$a_since" ]; }
+
+armed_line() {
+	echo "armed (pid $1): stopping the guests without autostart (at most $secs s), then rebooting; log: $LOG"
+}
+
+# ---------------------------------------------------------------- the worker
+# giveup: the worker ends without its reboot (rc 1): the stick lock let go (a virsh call may take its bound), the
+# hibernations still going on waited for, to hib_end, the hibernated guests started again
+giveup() { exec 9>&-; hib_wait quiet; hib_restart; exit 1; }
+
+# canceled SIG RC: the worker's INT, QUIT or TERM (--cancel's) before its reboot, logged; the guests it hibernated
+# started again first (each virsh call bounded)
+# shellcheck disable=SC2317 # run by the worker's traps
+canceled() { log "canceled by SIG$1: not rebooting"; hib_restart; exit "$2"; }
+
+# clock: now = the uptime's whole seconds (lib.sh's tw_uptime, no fork); one that does not read is the last plus a poll
+clock() { if tw_uptime > /dev/null; then now=$_tw_n; else now=$((now + RB_POLL)); fi; }
+# nap: a poll's wait, which a TERM cuts short (the shell runs its trap once wait returns)
+nap() {
+	sleep "$RB_POLL" &
+	wait $!
+}
+
+# vsh ARGS…: `virsh ARGS…`, stdin /dev/null, ended at RB_VIRSH_S s (busybox's timeout, as bless bounds its own: a
+# stuck libvirtd would hold the worker past its deadline, and a --cancel with it); rc virsh's, 143 when it timed out.
+# The locks' fds closed for it: timeout's watcher outlives the call by up to a second, and would hold the run's lock
+# past the worker's end. TERM back to its default for it: the worker ignores it once its reboot is near, which its
+# children inherit, and timeout's TERM would end nothing
+vsh() { (trap - TERM; exec timeout "$RB_VIRSH_S" "$RB_VIRSH" "$@") < /dev/null 8>&- 9>&-; }
+
+# state G: st = G's state, the first line of `virsh domstate G` (running, paused, pmsuspended, in shutdown, …), or
+# "unknown (virsh domstate rc N)"
+state() {
+	if st=$(vsh domstate "$1" 2> /dev/null); then
+		st=${st%%"$NL"*}
+		[ -n "$st" ] || st='unknown (virsh domstate rc 0)'
+	else
+		st="unknown (virsh domstate rc $?)"
+	fi
+}
+
+# hibernate: each guest of HIB (the --hibernate names, a line each) that runs gets `virsh dompmsuspend G --target disk`:
+# hib_ok the ones it accepted, hib_end the uptime second 300 s on. One not running, or that refuses, is said, and the
+# plain rules apply to it (stop_guests)
+hibernate() {
+	hib_ok='' now=0
+	while IFS= read -r g; do
+		[ -n "$g" ] || continue
+		state "$g"
+		if [ "$st" != running ]; then
+			log "$g is $st: nothing to hibernate; the plain rules apply to it"
+		elif tw_try vsh dompmsuspend "$g" --target disk > /dev/null; then
+			hib_ok=$hib_ok$g$NL
+			log "hibernation sent to $g (dompmsuspend, to disk)"
+		else
+			log "virsh dompmsuspend $g failed (rc $?)${TW_ERR:+: $TW_ERR}; the plain rules apply to it"
+		fi
+	done <<- EOF
+		$HIB
+	EOF
+	clock
+	hib_end=$((now + 300))
+}
+
+# hib_wait [quiet]: every guest of hib_ok shut off, polled every RB_POLL s, at most until hib_end (one pass at least).
+# rc 0 they are, 1 not so: "not rebooting: G did not hibernate within 300 s", a line each (none when quiet, and none for
+# the all-off line: the give-up's wait, which hib_restart follows)
+hib_wait() {
+	hw_left=$hib_ok hw_q=${1-}
+	while [ -n "$hw_left" ]; do
+		hw_next=''
+		while IFS= read -r g; do
+			[ -n "$g" ] || continue
+			state "$g"
+			[ "$st" = 'shut off' ] || hw_next=$hw_next$g$NL
+		done <<- EOF
+			$hw_left
+		EOF
+		hw_left=$hw_next
+		[ -n "$hw_left" ] || break
+		clock
+		[ "$now" -lt "$hib_end" ] || break
+		nap
+	done
+	if [ -z "$hw_left" ]; then
+		[ -n "$hib_ok" ] && [ -z "$hw_q" ] && log 'every hibernated guest is off'
+		return 0
+	fi
+	while IFS= read -r g; do
+		[ -n "$g" ] || continue
+		[ -n "$hw_q" ] || log "not rebooting: $g did not hibernate within 300 s"
+	done <<- EOF
+		$hw_left
+	EOF
+	return 1
+}
+
+# hib_restart: the worker gives up without a reboot: each guest of hib_ok that is shut off is started (`virsh start`),
+# so that it resumes instead of staying down; one not off yet is left (it powers off and stays so, said). Logged per
+# guest, once: hib_ok is emptied. hib_left the ones left, a line each
+hib_restart() {
+	hib_left=
+	while IFS= read -r g; do
+		[ -n "$g" ] || continue
+		state "$g"
+		if [ "$st" != 'shut off' ]; then
+			hib_left=$hib_left$g$NL
+			log "$g is $st: left hibernating, not started (it powers off by itself and stays down)"
+		elif tw_try vsh start "$g" > /dev/null; then
+			log "started $g (hibernated; the reboot did not happen: it resumes)"
+		else
+			log "virsh start $g failed (rc $?)${TW_ERR:+: $TW_ERR}: it stays off"
+		fi
+	done <<- EOF
+		$hib_ok
+	EOF
+	hib_ok=''
+}
+
+# stop_guests SECS: every active guest that does not autostart (any state but shut off: the reboot's libvirt-guests
+# would shut each one down and destroy it 180 s on) must be off. A running one gets a shutdown (ACPI), once (one virsh
+# refused is sent again at the next poll, said); one in another state (paused, pmsuspended, …) is neither stopped nor
+# woken: said once ("G is STATE: no shutdown sent …"), it holds the reboot, and gets its shutdown if it runs later.
+# They are listed every RB_POLL s, one started meanwhile handled too, until none is active, at most SECS s on the
+# uptime, read after each round of virsh calls (each bounded, vsh): one that hung counts. Never a destroy. sg_sent, the
+# guests whose shutdown was sent, keeps those still listed alone: one that went off and was started again gets another.
+# rc 0 none is (logged), 1 not so at SECS s, a line each, logged: "not rebooting: G still runs after SECS s" (running) or
+# "not rebooting: G is STATE after SECS s", or the list's failure. The one step that stops guests (another way to stop
+# one grows here). A guest of hib_ok is none of its business (hib_wait's)
+stop_guests() {
+	sg_s=$1 sg_any='' sg_sent='' sg_held='' sg_why='' now=0
+	clock
+	sg_end=$((now + sg_s))
+	while :; do
+		if sg_l=$(vsh list --name --no-autostart 2> /dev/null); then
+			sg_why='' sg_left='' sg_was=$sg_sent sg_sent=''
+			while IFS= read -r g; do
+				[ -n "$g" ] || continue
+				case $NL$hib_ok in *"$NL$g$NL"*) continue ;; esac
+				sg_left=$sg_left$g$NL
+				case $NL$sg_was in *"$NL$g$NL"*) sg_sent=$sg_sent$g$NL; continue ;; esac
+				state "$g"
+				if [ "$st" != running ]; then
+					case $NL$sg_held in *"$NL$g$NL"*) continue ;; esac
+					sg_held=$sg_held$g$NL
+					log "$g is $st: no shutdown sent (tower-reboot neither stops nor wakes a guest); the reboot waits for it"
+				elif tw_try vsh shutdown "$g" > /dev/null; then
+					sg_any=1 sg_sent=$sg_sent$g$NL
+					log "shutdown sent to $g (no autostart)"
+				else
+					log "virsh shutdown $g failed (rc $?)${TW_ERR:+: $TW_ERR}"
+				fi
+			done <<- EOF
+				$sg_l
+			EOF
+			if [ -z "$sg_left" ]; then
+				if [ -z "$sg_any" ]; then
+					log 'no guest without autostart runs'
+				else
+					log 'every guest without autostart is off'
+				fi
+				return 0
+			fi
+		else
+			sg_why="cannot list the guests (virsh list rc $?)"
+		fi
+		clock
+		[ "$now" -lt "$sg_end" ] || break
+		nap
+	done
+	if [ -n "$sg_why" ]; then
+		log "not rebooting: $sg_why after $sg_s s"
+	else
+		while IFS= read -r g; do
+			[ -n "$g" ] || continue
+			state "$g"
+			if [ "$st" = running ]; then
+				log "not rebooting: $g still runs after $sg_s s"
+			else
+				log "not rebooting: $g is $st after $sg_s s"
+			fi
+		done <<- EOF
+			$sg_left
+		EOF
+	fi
+	return 1
+}
+
+# stick_lock: the stick lock on fd 9 (tw_stick_fd's), a holder waited out up to 10 s, a try a second (busybox's flock
+# has no -w): one that holds it briefly (the monthly tower-stick-check, a bless rename) must not end the reboot the
+# guests were stopped for. rc 1 still held then
+stick_lock() {
+	sl_n=0
+	until flock -n 9; do
+		[ "$sl_n" -lt 10 ] || return 1
+		sleep 1
+		sl_n=$((sl_n + 1))
+	done
+}
+
+# worker SECS: announced in the pid file, the guests hibernated and stopped, the checks again under the stick lock, the
+# reboot
+worker() {
+	secs=$1 hib_ok=''
+	trap '' HUP
+	trap 'canceled INT 130' INT
+	trap 'canceled QUIT 131' QUIT
+	trap 'canceled TERM 143' TERM
+	# its own pid and start time, from the stat the shell itself reads (a pid given again since names no worker)
+	proc_stat "$TW_PROC/self/stat" || { log "not armed: cannot read its own start time in $TW_PROC/self/stat"; exit 1; }
+	w_id="$PS_PID $PS_START $(date -u +%FT%TZ)"
+	printf '%s\n' "$w_id" 2> /dev/null > "$PIDF" || { log "not armed: cannot write $PIDF"; exit 1; }
+	log "$(armed_line "$PS_PID")"
+	hibernate
+	stop_guests "$secs" && hib_wait && { [ -z "$hib_ok" ] || stop_guests "$secs"; } || giveup
+	# the reboot: no cancel from here on. The stick lock, held over it (no stick writer begins in between), and the
+	# refusals again: a writer, a switch or a twin may have come while it waited
+	trap '' HUP INT QUIT TERM
+	tw_stick_fd && stick_lock || { log 'not rebooting: another stick writer is running'; giveup; }
+	! w=$(gen_switch_pending) || { log "not rebooting: $w"; giveup; }
+	gen_twins > /dev/null || { log 'not rebooting: a twin on the stick (tower-reboot names it)'; giveup; }
+	printf '%s rebooting\n' "$w_id" 2> /dev/null > "$PIDF"
+	log rebooting
+	"$RB_REBOOT" -n
+	w_rc=$?
+	[ "$w_rc" -eq 0 ] || { log "not rebooting: the reboot failed (rc $w_rc)"; giveup; }
+	# init's shutdown runs now: the worker waits it out, past softdog's ~360 s bound (design §3.4), both locks held, so
+	# that neither a stick writer nor another tower-reboot begins amid it (its TERM ignored, its KILL ends it)
+	sleep 420
+	log 'the reboot did not happen within 420 s: the guests it stopped stay off'
+	exit 0
+}
+
+# ---------------------------------------------------------------- --status, --cancel
+cmd_status() {
+	if armed; then echo "armed $a_pid since $a_since"; else echo idle; fi
+	tail -n 5 "$LOG" 2> /dev/null
+	exit 0
+}
+
+cmd_cancel() {
+	armed || { echo 'tower-reboot: nothing is armed' >&2; exit 2; }
+	c_pid=$a_pid
+	[ "$a_mark" != rebooting ] || fail "too late: pid $c_pid has begun the reboot"
+	# to its process group, which the detached worker leads (its second setsid), so that a call it waits on (a virsh,
+	# its nap) ends with it: ash runs its trap only once that child has ended. A worker that leads none (one in its
+	# caller's process, TW_RB_FOREGROUND) gets it alone. A group with its pid as id is its own: a pid is not given again
+	# while a group of that id lives
+	kill -TERM "-$c_pid" 2> /dev/null || kill -TERM "$c_pid" 2> /dev/null
+	# until it ends: 150 naps of 0.1 s. Its reboot begun meanwhile (the TERM came after it stopped heeding one): too late
+	c_n=0
+	while armed && [ "$a_pid" = "$c_pid" ]; do
+		[ "$a_mark" != rebooting ] || fail "too late: pid $c_pid has begun the reboot"
+		[ "$c_n" -lt 150 ] ||
+			fail "pid $c_pid did not end within 15 s of its TERM: tower-reboot --status says whether it runs"
+		sleep 0.1
+		c_n=$((c_n + 1))
+	done
+	[ "$a_pid" != "$c_pid" ] || [ "$a_mark" != rebooting ] || fail "too late: pid $c_pid has begun the reboot"
+	echo "canceled: pid $c_pid ended before its reboot"
+	# a guest left hibernating: the lines of the log since the last cancel
+	awk '/ canceled by SIG/ { n = 0 } { a[++n] = $0 } END { for (i = 1; i <= n; i++) print a[i] }' "$LOG" 2> /dev/null |
+		sed -n 's/^[^ ]* \(.* left hibernating.*\)/\1/p'
+	exit 0
+}
+
+# ---------------------------------------------------------------- the arguments
+secs=600 HIB=''
+# hib_add G: G (never empty) added to HIB, a line each, once
+hib_add() {
+	[ -n "$1" ] || usage
+	case $NL$HIB in *"$NL$1$NL"*) ;; *) HIB=$HIB$1$NL ;; esac
+}
+case ${1-} in
+--status) [ $# -eq 1 ] || usage; cmd_status ;;
+--cancel) [ $# -eq 1 ] || usage; cmd_cancel ;;
+--worker)
+	# the detached worker: the run's lock on fd 8, inherited from the run that armed it (flock -n on that very open file
+	# holds already); no other fd of its caller
+	[ $# -ge 2 ] && tw_int "$2" > /dev/null && flock -n 8 2> /dev/null || usage
+	w_secs=$_tw_n
+	shift 2
+	while [ $# -gt 0 ]; do
+		[ "$1" = --hibernate ] && [ $# -ge 2 ] || usage
+		hib_add "$2"
+		shift 2
+	done
+	exec 3>&- 4>&- 5>&- 6>&- 7>&- 9>&-
+	worker "$w_secs"
+	;;
+*)
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--hibernate) [ $# -ge 2 ] || usage; hib_add "$2"; shift 2 ;;
+		--stop-timeout)
+			[ $# -ge 2 ] || usage
+			tw_int "$2" > /dev/null && [ "$_tw_n" -ge 10 ] && [ "$_tw_n" -le 3600 ] || {
+				echo "tower-reboot: --stop-timeout $2: give whole seconds from 10 to 3600" >&2
+				exit 2
+			}
+			secs=$_tw_n
+			shift 2
+			;;
+		*) usage ;;
+		esac
+	done
+	;;
+esac
+
+# ---------------------------------------------------------------- the checks, nothing done
+# the run's lock, the flock of its pid file (opened to append, so that a refusal leaves the file as it is), held from
+# here by this run and, through the same open file, by its worker for its life
+mkdir -p "$TW_RUN/toweros" 2> /dev/null
+command exec 8>> "$PIDF" || refuse "cannot open $PIDF"
+flock -n 8 || {
+	armed
+	refuse "another tower-reboot is armed (pid ${a_pid:-?} since ${a_since:-?}): tower-reboot --cancel ends it"
+}
+# the stick lock (tower-config's words), let go once the checks are done: the worker takes it again for its reboot
+tw_stick_fd || refuse 'another stick writer is running (cannot open the lock)'
+flock -n 9 || refuse 'another stick writer is running'
+! w=$(gen_switch_pending) || refuse "$w"
+gen_twins_said tower-reboot || { log 'refused: a twin on the stick'; exit 2; }
+exec 9>&-
+# a trial not judged yet, by bless's own signs (R200, the header)
+if [ -s "$TW_RUN/toweros/trial" ] && [ ! -e "$TW_RUN/toweros.bless-done" ] && ! tw_flag hold; then
+	refuse "this boot is a trial ($(head -n 1 "$TW_RUN/toweros/trial")) that bless has not judged yet: it does within about ten minutes of the boot; run tower-reboot again then (a plain reboot works now, and costs the trial one of its tries)"
+fi
+# a guest to hibernate must be a defined domain (a typo is refused here, not found at the reboot), given by its name:
+# the worker compares it with names, and virsh takes an id or a UUID too, before a name. domname reads those two alone
+# (rc 1 for a name): what it prints is the guest every virsh call here would act on
+while IFS= read -r g; do
+	[ -n "$g" ] || continue
+	vsh domstate "$g" > /dev/null 2>&1
+	d_rc=$?
+	case $d_rc in
+	0)
+		d_n=$(vsh domname "$g" 2> /dev/null)
+		d_rc=$?
+		case $d_rc in
+		0) [ "$d_n" = "$g" ] || refuse "--hibernate $g: an id or UUID of the guest '$d_n': give its name (--hibernate '$d_n')" ;;
+		1) ;;
+		*) refuse "--hibernate $g: cannot tell whether it is a name (virsh domname rc $d_rc)" ;;
+		esac
+		;;
+	1) refuse "--hibernate $g: not a defined domain" ;;
+	*) refuse "--hibernate $g: cannot tell whether it is a defined domain (virsh domstate rc $d_rc)" ;;
+	esac
+done <<- EOF
+	$HIB
+EOF
+
+# ---------------------------------------------------------------- the worker, armed
+[ "${TW_RB_FOREGROUND:-}" = 1 ] || command -v setsid > /dev/null || refuse 'setsid is missing: nothing armed'
+# its pid file emptied: the lock this run holds keeps any other worker out, so the next line there is its worker's
+# announcement, whether that worker still runs or has ended since
+printf '' 2> /dev/null > "$PIDF" || refuse "cannot write $PIDF"
+if [ "${TW_RB_FOREGROUND:-}" = 1 ]; then
+	armed_line $$
+	worker "$secs"
+fi
+# detached as tower-config's `outside detach` starts its timer (mirrored: that helper is tower-config's own and starts
+# a library function): in a subshell, setsid (the subshell leads no process group: no fork), then a second setsid, a
+# session's leader then, forks the worker out and ends at once; stdio /dev/null, the stick lock's fd closed, the run's
+# lock's fd 8 kept (an & would leave INT and QUIT ignored for good)
+set -- --worker "$secs"
+while IFS= read -r g; do
+	[ -z "$g" ] || set -- "$@" --hibernate "$g"
+done <<- EOF
+	$HIB
+EOF
+(exec setsid setsid sh "$0" "$@") < /dev/null > /dev/null 2>&1 9>&-
+# the worker's announcement, a whole line: up to 5 s, 50 naps of 0.1 s
+n=0
+until announced; do
+	[ "$n" -lt 50 ] || fail 'its worker did not announce itself within 5 s: tower-reboot --status says whether it runs'
+	sleep 0.1
+	n=$((n + 1))
+done
+armed_line "$a_pid"
+exit 0

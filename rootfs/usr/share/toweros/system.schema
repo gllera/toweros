@@ -1,0 +1,35 @@
+# /usr/share/toweros/system.schema: what a site's system.conf may hold (R171). Read by site.sh's sc_decls_schema.
+# Same grammar as system.conf. [kind] declares a singleton section, [kind *] an instance kind ([kind NAME] in
+# system.conf). A key's value is "NEED CARD TYPE [DEFAULT]": NEED required|optional, CARD one|list (a list repeats
+# the key), TYPE one of site.sh's sc_type_ok types. [module *] has no keys of its own: each module declares its
+# options in its module.conf, and those are the keys of [module NAME].
+[host]
+name = required one hostname
+ip4 = required one ip4cidr-or-dhcp
+gw4 = optional one ip4
+dns = optional list ip4
+timezone = optional one tz
+[nic *]
+mac = required one mac
+[bridge *]
+ports = required one words
+[kernel]
+cmdline = optional one words
+blacklist = optional one words
+[passthrough]
+ids = optional one pciids
+bdfs = optional one bdfs
+usb-bdf = optional one bdf
+[zfs]
+arc-max = optional one uint
+arc-min = optional one uint
+option = optional list zfsopt
+[pool *]
+vdevs = optional one text
+scrub-day = optional one day
+[user *]
+groups = optional one words
+key = optional list authkey
+shell = optional one path
+home = optional one path
+[module *]

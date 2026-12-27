@@ -1,0 +1,15 @@
+# Add "bgqd" to daemon_list if you want start the background queue daemon from here as well
+# Add "winbindd" to daemon_list if you want start winbind from here as well
+daemon_list="smbd"
+# Use "samba" alone for role based samba4 services (eg: ad-dc).
+#daemon_list="samba"
+
+#smbd_options="-D"
+#nmbd_options="-D"
+#winbindd_options="-D"
+#bgqd_options="-D"
+#samba_options=""
+
+# toweros: smbd keeps its logs (/var/log/samba) and tdbs (/var/lib/samba) open on tower-state's nvme/sys
+# mounts, so they must stop before tower-state unmounts them (design §3.9, as syslog/klogd/virtlogd/libvirtd).
+rc_after="tower-state"

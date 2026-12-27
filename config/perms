@@ -1,0 +1,3 @@
+# <octal mode> <path in the root>: overlay paths whose mode is not 0644 (files) / 0755 (dirs), applied by
+# build/image.sh step 6 after the normalisation. A listed path that is missing fails the build.
+0600 etc/crontabs/root

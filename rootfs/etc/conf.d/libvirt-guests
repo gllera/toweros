@@ -1,0 +1,9 @@
+# towerOS (R142: 180 s): Alpine's defaults (managedsave, 500, yes) hang forever on a VFIO guest.
+# A VM comes back through its own libvirt autostart flag.
+LIBVIRT_SHUTDOWN="shutdown"
+LIBVIRT_MAXWAIT="180"
+LIBVIRT_START="no"
+# Stop the guests before nfs and samba stop (boot.md §5.1): a guest that mounts a host share `hard` unmounts it while
+# the server still answers, else its own shutdown hangs until the 180 s above. Both are in no runlevel (import-hdd
+# starts them); an `after` on a service that is absent or not started orders nothing and starts nothing.
+rc_after="nfs samba"

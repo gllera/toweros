@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# toweros-early (design §3.2): efivarfs, the backstop, vfio-pci first, the bootstrap modules, the stick,
+# pins, the seed and the version's own modloop. The work is /usr/libexec/toweros/early; its result (ok or the
+# failure reason) is /run/toweros/early.
+
+description="towerOS early boot: efivarfs, vfio, stick, seed, modloop"
+
+depend() {
+	after devfs sysfs watchdog
+	before udev cgroups
+}
+
+start() {
+	ebegin "towerOS early boot"
+	/usr/libexec/toweros/early
+	eend $? "toweros-early failed: $(cat /run/toweros/early 2> /dev/null)"
+}

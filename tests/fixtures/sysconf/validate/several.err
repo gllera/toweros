@@ -1,0 +1,3 @@
+system.conf: [host] name: 'HV1' is not hostname
+system.conf: [user Bob]: bad name 'Bob'
+system.conf: [user Bob] key: 'ssh-rsa AAAAB3 AAAAB3 x' is not authkey: more than one key in it, write each on a line of its own

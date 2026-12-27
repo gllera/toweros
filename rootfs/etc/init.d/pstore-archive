@@ -1,0 +1,62 @@
+#!/sbin/openrc-run
+# pstore-archive (design §3.10): one-shot. Moves the pstore records (panic logs efi_pstore kept in NVRAM)
+# to /var/log/pstore/<UTC stamp>-<boot id>/ and deletes a record (and so its NVRAM variable) only after its copy
+# is synced and compares equal, and only when /var/log is the nvme/sys/log dataset. Otherwise (noimport, a failed
+# tower-state, a tmpfs over /var/log) every record stays in NVRAM and tower-health reports it. Always returns 0.
+# shellcheck shell=ash disable=SC2034
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=pstore-archive
+
+description="Archive pstore (panic) records to /var/log/pstore"
+
+depend() {
+	after tower-state
+}
+
+start() {
+	p=$TW_SYS/fs/pstore
+	n=$(ls "$p" 2> /dev/null | wc -l)
+	[ "$n" -gt 0 ] || return 0
+	if tw_flag noimport; then
+		ewarn "pstore-archive: $n record(s) left in NVRAM (noimport)"
+		tw_log "$TW_TAG" "$n record(s) left in NVRAM (noimport)"
+		return 0
+	fi
+	if ! tw_zfs_mounted nvme/sys/log "$TW_VARLOG"; then
+		ewarn "pstore-archive: $n record(s) left in NVRAM (/var/log is not nvme/sys/log)"
+		tw_log "$TW_TAG" "$n record(s) left in NVRAM (/var/log is not nvme/sys/log)"
+		return 0
+	fi
+	b=$(cut -c1-8 "$TW_PROC/sys/kernel/random/boot_id" 2> /dev/null)
+	d=$TW_VARLOG/pstore/$(date -u +%Y%m%dT%H%M%SZ)-${b:-unknown}
+	if ! mkdir -p "$d" 2> /dev/null; then
+		ewarn "pstore-archive: cannot create $d; $n record(s) left in NVRAM"
+		tw_log "$TW_TAG" "cannot create $d; $n record(s) left in NVRAM"
+		return 0
+	fi
+	copied=
+	for f in "$p"/*; do
+		[ -f "$f" ] || continue
+		if cp -p "$f" "$d/"; then
+			copied="$copied ${f##*/}"
+		else
+			tw_log "$TW_TAG" "copy of ${f##*/} failed; left in NVRAM"
+		fi
+	done
+	if ! sync -f "$d"; then
+		ewarn "pstore-archive: sync of $d failed; $n record(s) left in NVRAM"
+		tw_log "$TW_TAG" "sync of $d failed: the copies are not known durable; $n record(s) left in NVRAM"
+		return 0
+	fi
+	moved=0
+	for r in $copied; do
+		if cmp -s "$p/$r" "$d/$r"; then
+			rm -f "$p/$r" && moved=$((moved + 1))
+		else
+			tw_log "$TW_TAG" "copy of $r differs from the record; left in NVRAM"
+		fi
+	done
+	einfo "pstore-archive: $moved record(s) archived to $d, $((n - moved)) left in NVRAM"
+	tw_log "$TW_TAG" "$moved record(s) archived to $d, $((n - moved)) left in NVRAM"
+	return 0
+}

@@ -1,0 +1,34 @@
+#!/sbin/openrc-run
+# /etc/init.d/watchdog (towerOS, design §3.4, R7, R21, R124): replaces busybox-openrc's script, whose `need dev`
+# would wait for udev and whose own start_pre would override one placed in conf.d. Armed before toweros-early, so
+# the watchdog covers the stick wait and the modloop mount; softdog comes from the cpio.
+name="busybox watchdog (softdog, nowayout)"
+command=/sbin/watchdog
+command_args="${WATCHDOG_OPTS} -F ${WATCHDOG_DEV}"
+pidfile=/run/watchdog.pid
+command_background=true
+start_stop_daemon_args="--oom-score-adj -1000"
+
+depend() {
+	after devfs sysfs
+	before toweros-early udev
+}
+
+start_pre() {
+	[ -n "$WATCHDOG_DEV" ] || { eerror "WATCHDOG_DEV is not set"; return 1; }
+	modprobe softdog || eerror "modprobe of softdog failed"
+	i=0
+	while [ ! -c "$WATCHDOG_DEV" ] && [ $i -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -c "$WATCHDOG_DEV" ] || {
+		eerror "no $WATCHDOG_DEV: the watchdog is NOT armed"
+		echo "<3>toweros-watchdog: watchdog not armed" > "${TW_KMSG:-/dev/kmsg}"
+		return 1
+	}
+}
+
+stop_pre() {
+	ewarn "nowayout: stopping the daemon schedules a softdog panic and board reset in ~6 min"
+}

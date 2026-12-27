@@ -1,0 +1,18 @@
+tower-health 1
+now E
+host toweros
+os unknown
+boot_id 6b1e4c7a-2f0d-4d8e-9a51-0c3f7e2b9d14
+uptime_s 1728000
+mem_total_kb 32000000
+mem_avail_kb 4000000
+oom_kill 0
+mce_lines 0
+zpool_x healthy
+pool nvme ONLINE 1200000000000 650000000000 -
+smart ata-Example_HDD_16TB_EXAMPLEHDD01 ata E ok health=PASSED temp=35 realloc=0 pending=0 offline_unc=0 selftest=none
+smart ata-Example_HDD_16TB_EXAMPLEHDD02 ata E standby
+smart nvme-Example_NVMe_SSD_2TB_EXAMPLENVME01 nvme E ok health=PASSED temp=40 media_err=0 crit_warn=0x00 spare=100 spare_thresh=5 used_pct=5 selftest=none
+smart nvme-Example_NVMe_SSD_2TB_EXAMPLENVME02 nvme E ok health=PASSED temp=40 media_err=0 crit_warn=0x00 spare=100 spare_thresh=5 used_pct=5 selftest=none
+smart nvme-Example_NVMe_SSD_2TB_EXAMPLENVME03 nvme E ok health=PASSED temp=40 media_err=0 crit_warn=0x00 spare=100 spare_thresh=5 used_pct=5 selftest=none
+end

@@ -1,0 +1,181 @@
+#!/bin/sh
+# tower-update <id>: install base <id> from $TW_HDDSRC onto the boot stick as generation <gen>, a +3 trial
+# that keeps the host's settings: the stick's site/ built against the base (R174, design §3.12, R24).
+# busybox ash. Exit: 0 done; 2 refused with nothing written to the stick (usage included: one id; a refusal of
+# gen_install at step 12 leaves a dataset step 11 made); 1 failed (gen_install after it wrote, gen_datasets, or a build
+# that failed rather than refused); a signal's code as below. Every refusal exits 2 with its message on stderr and in
+# syslog: its own through logger -t tower-update, gen.sh's ("gen: …", and step 7's twins, "tower-update: a twin on the
+# stick, nothing written: …") through the kernel log as toweros-update. Done: the last line ("installed ID as
+# GEN+3.conf; reboot to try it …"), rc 0. A HUP, INT, QUIT (a Ctrl-\) or TERM ends it with 129, 130, 131 or 143 until
+# step 12, the scratch removed (amid the build, once the build has ended and removed its own). One that ends a step's
+# own shell alone (gen_build's at step 10, gen_datasets' at step 11: a kill of it by hand, say) passes its code on too,
+# said: "the layer build was ended by a signal (rc N): nothing written", "making the new datasets was ended by a signal
+# (rc N): nothing written to the stick (a dataset it made stays)". One that ends layer-build or a child of it is a
+# failed build ("gen: layer-build failed (rc 137)"), exit 1. An OOM kill takes the process the kernel picks by size and
+# oom_score_adj, not the one that allocates: with a VM running, mostly its QEMU (the designated victim), and the run
+# goes on. From step 12 on they are gen_install's, which traps them until its entry is written (its 129, 130, 131 or 143
+# passes on, the scratch removed) and ignores them after it, as this run does: once the entry is written the last line
+# follows, rc 0 (a signal in the instant between this run's ignore and gen_install's traps is ignored: the run writes,
+# and says so). TSTP (a Ctrl-Z), TTIN and TTOU (a tty access from the background) are ignored over step 12, in this run
+# and in gen_install, which inherits them, so that nothing stops a writer that holds the stick rw and its lock; at their
+# defaults again once it returns. It never reboots: the operator does, when the VMs allow.
+# Step 2b refuses without the nvme pool and its state datasets, which bless wants: gen.sh's gen_no_pool, whose line says
+# the order.
+# Steps 2-6 check the source; then the stick (7: mounted, holding site/, no live switch pending and no twin on it, in
+# gen_install's words, before the build), the base not installed yet and no trial pending but an untried one on an
+# older base (8, the trial in gen_install's words, before the build), the generation's id (9, gen_mint: <id> unless that
+# name is taken or sorts below an entry), the layer built in RAM scratch (10, gen_build, which first runs the new base's
+# preflight on the host, R194: a FAIL line refuses, in gen.sh's words, before any layer is built; a WARN line is said),
+# a new module's datasets (11, gen_datasets), and the write through the one stick writer (12, gen_install --supersede
+# --sums: it takes the stick lock, refuses while it is held, a trial or a live switch is pending, or a twin is on the
+# stick, prunes an untried trial on an older base, said, and holds the base to the bytes step 4 checked).
+# Knobs: TW_SCRATCH (/var/tmp/toweros) for the layer's build; gen.sh's TW_GEN_MIN_MEM_KB and TW_GEN_LAYER_BUILD.
+lib=${TW_LIB:-/usr/lib/toweros/lib.sh}
+# shellcheck disable=SC1090
+. "$lib"
+# gen.sh, beside lib.sh
+# shellcheck disable=SC1091
+. "${lib%/*}/gen.sh"
+TW_TAG=update
+
+say() { printf '%s\n' "$*"; logger -t tower-update "$*"; }
+refuse() { printf 'tower-update: %s\n' "$*" >&2; logger -t tower-update "refused: $*"; exit 2; }
+# ended RC MSG: a step whose shell a signal ended alone (one to this run too ends it at once, by its trap): said and
+# logged, its code kept
+ended() { _ec=$1; shift; printf 'tower-update: %s\n' "$*" >&2; logger -t tower-update "failed: $*"; exit "$_ec"; }
+# after_gen RC: a gen.sh function's rc: 0 goes on; its refusal (2) or failure (1), said in its own lines, exits as it
+# did, 2 or 1; a signal's code passes on
+after_gen() { case $1 in 0) ;; *) exit "$1" ;; esac; }
+
+# The scratch is removed on every exit (gen_install remounts the stick ro itself). busybox ash runs an EXIT-only trap
+# on neither HUP nor TERM, but it does run the EXIT trap when a signal trap exits [E41]. Once the run is ending,
+# nothing cuts its cleanup: a second signal (an impatient second key) is ignored, by the rm too, and the first one's
+# code stays. QUIT (a Ctrl-\) ends the run as INT does: the shell would else ignore it, as busybox ash's always does,
+# and go on after a build whose subshell it killed
+s=
+cleanup() {
+	tw_sig_ignore
+	[ -z "$s" ] || rm -rf "$s"
+}
+trap cleanup EXIT
+tw_sig_exits
+# Without a tty a dropped ssh session sends no HUP: the first write to the dead stdout raises SIGPIPE, which ash
+# dies of without running the EXIT trap. Ignored, the write just fails and the run finishes (say also logs).
+trap '' PIPE
+
+[ $# -eq 1 ] || refuse "bad id: usage: tower-update <id>"
+id=$1
+SRC=$TW_HDDSRC
+S=$TW_STICK
+
+# 2: the id
+_tw_is_id "$id" && [ "$id" != toweros-00000000.0 ] || refuse "bad id: '$id'"
+
+# 2b: the nvme pool, which bless wants of any trial (gen.sh's gen_no_pool). Before the source: on a machine with no
+# pools step 3 would blame that
+! w=$(gen_no_pool "tower-update $id") || refuse "$w"
+
+# 3: the source is a zfs dataset, never the RAM root
+awk -v s="$SRC" '$2 == s && $3 == "zfs" { f = 1 } END { exit !f }' "$TW_PROC/self/mounts" 2> /dev/null ||
+	refuse "source is not on zfs: $SRC"
+
+# 4: exactly the seven files, SHA256SUMS lists exactly the other six (one line each, bare names), and they match.
+# h (the hash of SHA256SUMS, taken first) pins these bytes: step 12 carries it again
+# (gen_install --sums), which holds its copy to it under the stick lock.
+d=$SRC/$id
+want='SHA256SUMS cmdline intel-ucode.img manifest modloop.squashfs rootfs.cpio.zst vmlinuz'
+have=$( [ -d "$d" ] && ls -A "$d" | LC_ALL=C sort | tr '\n' ' ')
+for f in $want; do [ -f "$d/$f" ] || have=; done
+h=$(sha256sum < "$d/SHA256SUMS" 2> /dev/null | cut -d' ' -f1)
+listed=$(sed 's/^[0-9a-f]\{64\}  \([A-Za-z0-9._-]*\)$/\1/' "$d/SHA256SUMS" 2> /dev/null | LC_ALL=C sort | tr '\n' ' ')
+[ "$have" = "$want " ] && [ "$listed" = "${want#SHA256SUMS } " ] && [ -n "$h" ] &&
+	(cd "$d" && sha256sum -c SHA256SUMS > /dev/null 2>&1) ||
+	refuse "incomplete or corrupt source: $d"
+
+# 5
+[ "$(manifest_get TOWEROS_ID "$d/manifest")" = "$id" ] || refuse "mis-named dir: $d/manifest does not say $id"
+
+# 5b: never a dev build (TOWEROS_PROFILE=dev: fast compression; design §2.11)
+release_ok "$d" || refuse "dev build: $d/manifest says TOWEROS_PROFILE=$(manifest_get TOWEROS_PROFILE "$d/manifest"); only release builds install"
+
+# 6: the base's cmdline, one line with no word lib.sh's opt_refused refuses (gen_install's rule, which judges the
+# layer's words with it at step 12). The running cmdline's words never reach the entry.
+opts=$(entry_opts "$d") || refuse "$opts"
+
+# 7: the stick is mounted and holds the site's source: a stick made before generations has none, and nothing
+# converts it (R174)
+mountpoint -q "$S" || refuse "the stick is not mounted at $S"
+all=$(entries_list) || refuse "the stick is not mounted at $S (no loader/entries)"
+[ -d "$S/site" ] || refuse "this stick predates generations: make a new stick (README §4)"
+# ...and no live switch is pending (gen.sh's gen_switch_pending: gen_install's refusal), and no twin is on the stick
+# (gen.sh's gen_twins: a line each, gen_install's), said here rather than after the build and gen_datasets;
+# gen_install checks both again under the lock (12)
+! w=$(gen_switch_pending) || refuse "$w"
+gen_twins_said tower-update || exit 2
+
+# 8: not installed already: no entry's generation runs on <id> (gen_base: a plain entry is its own base), a trial
+# on it included; a new generation on an installed base is tower-config's. An entry-less gen/ or toweros/ dir is an
+# interrupted run: gen_install prunes it.
+inst=
+for f in $all; do
+	entry_parse "$f"
+	[ "$(gen_base "$E_ID")" != "$id" ] || inst="$inst $f"
+done
+[ -z "$inst" ] || refuse "already installed:$inst (tower-config boot --base $id makes a new generation on it)"
+# ...and no trial is pending but an untried one on an older base, which step 12 supersedes (gen.sh's
+# gen_trial_pending --below: gen_install's rule and line), said here rather than after the build and gen_datasets;
+# gen_install checks again under the lock (12)
+! p=$(gen_trial_pending --below "$id") || refuse "a trial is pending: $p"
+
+# 9: the generation's id, which sorts above every entry (R24): <id>, unless gen/<id> or an entry has that name or an
+# entry sorts above it; then the next id of today's date (or the newest entry's, when the clock is behind it)
+gid=$(gen_mint "$id")
+
+# 10: the stick's site/ built against the base into RAM scratch (gen_build's OUTDIR: absent, in a fresh dir), once the
+# base's own preflight has checked the host (R194: gen_build runs it, as this base is never the running one; its FAIL
+# lines and its refusal are gen_build's, "gen: …", so no hint follows). Its stderr passes through as it comes and is
+# kept: a refusal whose last line is not gen_build's own ("gen: …") is the base refusing the site, in the layer's lines
+# (R174). Nothing is written then. The pipeline's half that records the status traps HUP, INT, QUIT and TERM as this run
+# does, so that a signal ends it only once gen_build has: a subshell would else take their defaults at once, and this
+# run end and remove its scratch while the build still ran, with its own scratch, and layer-build, a new sh that ignores
+# QUIT and goes on, still writing into OUTDIR. A signal that ends gen_build alone passes its code on (after_gen).
+scr=${TW_SCRATCH:-/var/tmp/toweros}
+mkdir -p "$scr" && s=$(mktemp -d "$scr/update.XXXXXX") || refuse "cannot make a scratch dir under $scr"
+{ { tw_sig_exits
+	gen_build "$d" "$S/site" "$gid" "$s/gen" 2>&1 >&3 3>&-; echo $? > "$s/rc"; } | tee "$s/err" >&2; } 3>&1
+rc=$(cat "$s/rc" 2> /dev/null) || refuse "the layer build ended without a status"
+# gen_build's 3, the base's preflight refusing this host (R194), is a refusal: exit 2, its lines gen_build's (no hint)
+[ "$rc" != 3 ] || rc=2
+if [ "$rc" = 2 ]; then
+	case $(tail -n 1 "$s/err") in 'gen: '*) ;; *) refuse "fix it for this base: tower-config edit --base $id" ;; esac
+fi
+case $rc in 129 | 1[3-5][0-9]) ended "$rc" "the layer build was ended by a signal (rc $rc): nothing written" ;; esac
+after_gen "$rc"
+
+# 11: a new module's state dataset exists before the generation's first boot (design §3.12a). A signal that ends
+# gen_datasets alone passes its code on, said as step 10's
+gen_datasets "$s/gen"
+rc=$?
+case $rc in
+129 | 1[3-5][0-9]) ended "$rc" "making the new datasets was ended by a signal (rc $rc): nothing written to the stick (a dataset it made stays)" ;;
+esac
+after_gen "$rc"
+
+# 12: the one stick writer (design §3.12a): base and layer as generation <gid>, a +3 trial. --supersede: an untried
+# trial on an older base goes with the prune, said; any other pending trial refuses (R192). --sums "$h": under the
+# lock, before any write, it refuses unless the source's SHA256SUMS is still the bytes steps 4-6 checked (a re-push
+# since), and its copy is held to them.
+# HUP, INT, QUIT and TERM: gen_install traps them itself until its entry is written (its 129, 130, 131 or 143 passes
+# on) and ignores them from there on; so does this run (lib.sh's tw_sig_hold), so that once the entry is written a
+# signal no longer cuts the last line (and a subshell after it inherits the ignore, where it would else take QUIT's
+# default and die)
+tw_sig_hold
+gen_install --supersede --sums "$h" "$d" "$s/gen" "$gid"
+after_gen $?
+tw_sig_unhold
+
+# 13: a site/ that differs from the running generation's source went into the layer too: said, not refused (after a
+# fallback, it still holds the change the failed trial carried)
+gen_site_note "$S/site" "$gid"
+# done: rc 0, whatever logger's rc
+say "installed $id as $gid+3.conf; reboot to try it (a trial boot: bless keeps it, or the next boot falls back)" || :

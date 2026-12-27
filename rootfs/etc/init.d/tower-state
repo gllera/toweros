@@ -1,0 +1,135 @@
+#!/sbin/openrc-run
+# tower-state (design §3.9): mounts the legacy nvme/sys/* state datasets over the RAM root
+# (`mount -t zfs`, in /usr/share/toweros/state-mounts order; a mountpoint read without its trailing slashes, as the
+# mount has it), re-creates the directory skeleton the image had under
+# those mountpoints, and records whether the previous boot ended cleanly (/run/toweros/last-shutdown,
+# /var/log/toweros/boots) with the records it left, which toweros-early moved from their efivars into
+# /run/toweros/last-reboot as boots' fields: `hard-reboot=<reason>` (a tw_hard_reboot's, R129), `bless=<verdict>`
+# (bless's on a trial it marked bad with L1 or L2 failing) and `maintenance-stop=<boot_id>` (R190). tower-state reads
+# no efivar. stop() writes the clean-shutdown marker just before /var/log unmounts; a maintenance boot (noimport), with
+# no state to write it on, writes its boot_id at a shutdown (RC_RUNLEVEL shutdown or reboot, not an operator's stop) in
+# the NV efivar TowerOSCleanStop instead, which the next boot's toweros-early moves into last-reboot,
+# `maintenance-stop=<boot_id>`: that boot's line says clean. A failed command's line ends with the last two lines of
+# its stderr (lib.sh's tw_try).
+# Everything with rc_after="tower-state" (syslog, klogd, virtlogd, libvirtd, …) is stopped before stop() runs.
+# shellcheck shell=ash disable=SC2034
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=tower-state
+: "${TW_SHARE:=/usr/share/toweros}"
+
+description="Mount the nvme/sys state datasets and record the last shutdown"
+
+depend() {
+	after zfs-import
+	before syslog klogd pstore-archive virtlogd libvirtd
+}
+
+_ts_boot_id() { cat "$TW_PROC/sys/kernel/random/boot_id" 2> /dev/null || echo '?'; }
+# _ts_nomk PATH: a skeleton dir that could not be made (lib.sh's tw_skel's FN)
+_ts_nomk() { ewarn "tower-state: could not create $1"; }
+
+
+start() {
+	if tw_flag noimport; then
+		einfo "tower-state: skipped (noimport); state stays on the RAM root"
+		tw_log "$TW_TAG" "skipped (noimport)"
+		return 0
+	fi
+	if [ ! -r "$TW_SHARE/state-mounts" ]; then
+		eerror "tower-state: $TW_SHARE/state-mounts is missing"
+		tw_log "$TW_TAG" "$TW_SHARE/state-mounts is missing"
+		return 1
+	fi
+
+	# 1. the state mounts, in order; the first failure fails the service and rolls back the mounts this run
+	#    made (newest first), so the state is wholly on the RAM root (as with noimport), never split between
+	#    the datasets and RAM: libvirtd/virtlogd/syslog only order after tower-state, they still start
+	made=
+	while read -r ds mp _; do
+		case $ds in '' | \#*) continue ;; esac
+		# the mountpoint as the mount has it: without its trailing slashes (/ stays)
+		while case $mp in ?*/) true ;; *) false ;; esac; do mp=${mp%/}; done
+		tw_zfs_mounted "$ds" "$mp" && continue
+		if ! { tw_try mkdir -p "$mp" && tw_try mount -t zfs "$ds" "$mp"; }; then
+			eerror "tower-state: mount -t zfs $ds $mp failed; rolling back this boot's state mounts${TW_ERR:+: $TW_ERR}"
+			tw_log "$TW_TAG" "mount -t zfs $ds $mp failed; state stays on the RAM root${TW_ERR:+: $TW_ERR}"
+			for m in $made; do
+				tw_try umount "$m" || {
+					eerror "tower-state: rollback umount $m failed; state is split${TW_ERR:+: $TW_ERR}"
+					tw_log "$TW_TAG" "rollback umount $m failed; state is split${TW_ERR:+: $TW_ERR}"
+				}
+			done
+			return 1
+		fi
+		made="$mp
+$made"
+	done < "$TW_SHARE/state-mounts"
+
+	# 2. the skeleton: only missing directories; an existing one is never chmod'ed or chown'ed (lib.sh's tw_skel)
+	if [ -r "$TW_SHARE/state-skel" ]; then
+		tw_skel '' "$TW_SHARE/state-skel" _ts_nomk || :
+	else
+		ewarn "tower-state: $TW_SHARE/state-skel is missing; no skeleton re-created"
+	fi
+
+	# 3. the unclean marker: clean-shutdown present → clean (consumed); else a maintenance boot's clean stop (its
+	#    record, maintenance-stop=) → clean; else a boot history → unclean; else unknown. The previous boot's records
+	#    (/run/toweros/last-reboot, toweros-early's, R190) are boots' fields after the state
+	d=$TW_VARLOG/toweros
+	mkdir -p "$d" "$TW_RUN/toweros"
+	lr=$(head -n 1 "$TW_RUN/toweros/last-reboot" 2> /dev/null)
+	if [ -e "$d/clean-shutdown" ]; then
+		state=clean
+		# durable at once: a crash inside the next ZFS commit would otherwise read the marker again, as clean
+		rm -f "$d/clean-shutdown" && sync -f "$TW_VARLOG"
+	elif case " $lr " in *" maintenance-stop="*) true ;; *) false ;; esac; then
+		state=clean
+	elif [ -s "$d/boots" ]; then
+		state=unclean
+	else
+		state=unknown
+	fi
+	echo "$state" > "$TW_RUN/toweros/last-shutdown"
+	id=$(booted_id 2> /dev/null) || id=
+	echo "$(date +%s) $(_ts_boot_id) ${id:-?} $state${lr:+ $lr}" >> "$d/boots" ||
+		ewarn "tower-state: could not append to $d/boots"
+	[ "$state" = clean ] || tw_log "$TW_TAG" "last shutdown: $state${lr:+ ($lr)}"
+	einfo "tower-state: last shutdown $state"
+	return 0
+}
+
+stop() {
+	# a maintenance boot: no state to write the marker on; its clean stop goes to an NV efivar (R190), at a shutdown
+	# only (OpenRC's runlevel: busybox init's ::shutdown runs `openrc shutdown` for a reboot and a poweroff alike), never
+	# at an operator's stop or restart, which no reboot follows
+	if tw_flag noimport; then
+		case ${RC_RUNLEVEL:-} in
+		shutdown | reboot)
+			efivar_set TowerOSCleanStop "$(tw_token 64 "$(_ts_boot_id | tr -d '?')")" "$TW_GUID_TW" 2> /dev/null ||
+				ewarn "tower-state: could not record the clean stop in TowerOSCleanStop: the next boot says unclean"
+			;;
+		*) einfo "tower-state: stopped outside a shutdown (runlevel ${RC_RUNLEVEL:-unknown}): no clean stop recorded" ;;
+		esac
+		return 0
+	fi
+	# 1. the marker, durable before /var/log goes away (syncfs of /var/log only: a bare sync blocks on a
+	#    suspended pool)
+	mkdir -p "$TW_VARLOG/toweros" &&
+		echo "$(date +%s) $(_ts_boot_id)" > "$TW_VARLOG/toweros/clean-shutdown" &&
+		sync -f "$TW_VARLOG" ||
+		ewarn "tower-state: could not write the clean-shutdown marker"
+
+	# 2. unmount in reverse order; a busy unmount is left for mount-ro
+	[ -r "$TW_SHARE/state-mounts" ] || return 0
+	mps=
+	while read -r ds mp _; do
+		case $ds in '' | \#*) continue ;; esac
+		while case $mp in ?*/) true ;; *) false ;; esac; do mp=${mp%/}; done
+		mps="$mp
+$mps"
+	done < "$TW_SHARE/state-mounts"
+	for mp in $mps; do
+		umount "$mp" 2> /dev/null || ewarn "tower-state: umount $mp failed (busy?); left for mount-ro"
+	done
+	return 0
+}

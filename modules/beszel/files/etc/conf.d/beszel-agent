@@ -1,0 +1,4 @@
+# towerOS beszel-agent (design §3.15: hub-initiated SSH). KEY = the hub's public key (no secret on the host);
+# the hub adds the host by IP. Data dir /var/lib/beszel-agent on the RAM root.
+KEY="{{key}}"
+LISTEN="{{listen}}"

@@ -1,0 +1,15 @@
+# /etc/conf.d/nfs (design §3.11b, R149): towerOS's NFSv4-only server. The address is the site's [host] ip4; with a
+# DHCP address render.sh drops -H (nfsd then listens on every address).
+
+# rpc.nfsd: 8 threads, NFSv4 only (no v3, so no rpcbind, no mountd registration, no statd), bound to the LAN. NFSv2
+# is gone from nfs-utils 2.6: `-N 2` is rejected ("2: Unsupported version", exit 1) and would keep nfsd down, as a
+# booted image showed (the state mount still there after the stop).
+OPTS_RPC_NFSD="8 -N 3 -H {{host.addr}}"
+
+# rpc.mountd answers the kernel's export lookups; with v2 and v3 off it registers nothing with rpcbind.
+OPTS_RPC_MOUNTD="-N 2 -N 3"
+
+# Where etab, rmtab, the v4 recovery directory and the shares' exports file live, and the legacy dataset the init
+# script mounts there; nfs is refused without it (made once: zfs create -o mountpoint=legacy nvme/sys/nfs).
+#statedir=/var/lib/nfs
+#statefs=nvme/sys/nfs

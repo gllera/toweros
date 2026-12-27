@@ -1,0 +1,6 @@
+# Fetched with `apk fetch` (signatures checked), never installed into the staging root (kern §0)
+linux-lts
+zfs-lts
+intel-ucode
+systemd-boot
+zfs-scripts

@@ -1,0 +1,105 @@
+#!/bin/sh
+# /usr/libexec/toweros/backstop: the bless backstop (design §3.3; R11, R12). busybox ash.
+# Started by toweros-early (step 0) on every boot without hold: setsid, stdio on /dev/null.
+#
+# Phase A, early guard (R12): every 5 s, until /run/toweros/early exists; at start + EARLY_GUARD_S → fire
+#   "toweros-early hung" (a D-state hang there is seen by neither the watchdog nor a hung-task detector).
+# Phase B, trial deadline: only with /run/toweros/backstop.trial. Every 10 s: exit silently on
+#   /run/toweros.bless-done, a hold flag or /run/toweros/backstop.disarm; at start + BACKSTOP_S → fire
+#   "trial not blessed after 12 min". Both deadlines are constants (check.sh class 15 holds them).
+# Fire: tw_log; wd_drop first, which never blocks, so that softdog bounds what follows (early may hang in an efivarfs
+# call, holding its lock), then a sysrq guard (lib.sh's tw_sysrq_guard, no stand-down), which bounds it with no
+# watchdog daemon too; on an unrenamed trial (/run/toweros/trial.unrenamed, R128) LoaderEntryOneShot = the newest
+# other blessed entry; else the early guard's fire on a trial, one sd-boot says it counts (R201) or the one gen_install
+# marked (TowerOSNewTrial), counts in TowerOSEarlyFails as toweros-early's own failures before the stick do (lib.sh's
+# tw_early_count, R184), and at TW_EARLY_FAILS LoaderEntryOneShot = the next entry of LoaderEntries; tw_hard_reboot.
+# Never syncs, never takes the stick lock, logs to /dev/kmsg only.
+# Time is /proc/uptime (whole seconds, lib.sh's tw_uptime); "start" is the uptime when the backstop started.
+
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=backstop
+EARLY_GUARD_S=300
+BACKSTOP_S=720
+R=$TW_RUN/toweros
+
+# now: the uptime in whole seconds (tw_uptime). If /proc/uptime is unreadable, the seconds this backstop has slept, so
+# that the deadlines still come (later, never sooner).
+slept=0
+now() { tw_uptime || echo "$slept"; }
+nap() { sleep "$1"; slept=$((slept + $1)); }
+
+# fire guard|deadline REASON
+fire() {
+	tw_log backstop "FIRE: $2"
+	# first, before any efivar: early may hang in an efivarfs call and hold its lock, and wd_drop never blocks; then a
+	# sysrq guard, for a boot with no watchdog daemon to drop (a blessed boot tolerates none, design §3.4). Every fire
+	# ends in tw_hard_reboot: no stand-down
+	wd_drop
+	tw_sysrq_guard
+	# an unrenamed trial (early's step 7): sd-boot could not rename it, so it counts nothing and a reboot boots the
+	# same entry again; name the newest other blessed entry for one boot first (R128). An efivar write, no stick.
+	if [ -e "$R/trial.unrenamed" ]; then
+		id=
+		entry_parse "$(cat "$R/trial" 2> /dev/null)" && id=$E_ID
+		other=$(newest_blessed "$id")
+		if [ -n "$other" ] && efivar_set LoaderEntryOneShot "$other.conf"; then
+			tw_log backstop "unrenamed trial ${id:-?}: OneShot $other.conf (sd-boot counts nothing on it)"
+		else
+			tw_log backstop "unrenamed trial ${id:-?}: no OneShot written (no other blessed entry, or the write failed): it may boot again"
+		fi
+	elif [ "$1" = guard ]; then
+		guard_count
+	fi
+	tw_hard_reboot "backstop: $2"
+	exit 1
+}
+
+# guard_count: early hung, maybe before it could mark an unrenamed trial (its step 7 needs the stick): on a trial, the
+# one sd-boot says it counts (its rename may never have reached the stick, R201), else the one gen_install marked
+# (tw_new_trial) as the Selected entry, one more early failure of it, toweros-early's own count. At TW_EARLY_FAILS the
+# next entry of LoaderEntries boots once; with none, the reboot retries all the same (early is hung: no stop can help).
+# Any other boot: nothing. Efivars only.
+guard_count() {
+	if f=$(countpath_file 2> /dev/null); then
+		entry_parse "$f" || return 0
+		sel=$E_ID
+	else
+		sel=$(efivar_get LoaderEntrySelected 2> /dev/null)
+		sel=${sel%.conf}
+		[ -n "$sel" ] && [ "$(tw_new_trial)" = "$sel" ] || return 0
+	fi
+	nf=$(tw_early_count "$sel")
+	if [ "$nf" -lt "$TW_EARLY_FAILS" ]; then
+		tw_log backstop "early guard: $nf in a row on $sel: retrying"
+		return 0
+	fi
+	nx=$(entry_after "$sel")
+	if [ -n "$nx" ] && efivar_set LoaderEntryOneShot "$nx.conf"; then
+		tw_log backstop "early guard: $nf in a row on $sel: OneShot $nx.conf"
+	else
+		tw_log backstop "early guard: $nf in a row on $sel, and no other entry to boot once (or the write failed): it boots again"
+	fi
+}
+
+mkdir -p "$R" 2> /dev/null
+start=$(now)
+
+# ---------------------------------------------------------------- phase A: the early guard
+while [ ! -e "$R/early" ]; do
+	# a hold set meanwhile (an operator's, early's stop's, or a shutdown's: toweros-deadline, R200) is honoured here too
+	tw_flag hold && exit 0
+	[ "$(now)" -ge $((start + EARLY_GUARD_S)) ] &&
+		fire guard "toweros-early hung: no /run/toweros/early after ${EARLY_GUARD_S} s"
+	nap 5
+done
+
+# ---------------------------------------------------------------- phase B: the trial deadline
+[ -e "$R/backstop.trial" ] || exit 0
+while :; do
+	[ -e "$TW_RUN/toweros.bless-done" ] && exit 0
+	tw_flag hold && exit 0
+	[ -e "$R/backstop.disarm" ] && exit 0
+	[ "$(now)" -ge $((start + BACKSTOP_S)) ] &&
+		fire deadline "trial not blessed after $((BACKSTOP_S / 60)) min ($(cat "$R/trial" 2> /dev/null))"
+	nap 10
+done

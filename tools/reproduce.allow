@@ -1,0 +1,16 @@
+# tools/reproduce.allow: what may differ between two builds of one commit, the second made from the first's inputs
+# (`build.sh --inputs-from <first>`), as tools/tw boot-test makes them (its step reproduce, R191). Read by
+# tools/compare-roots.sh --strict FIRST/rootfs.cpio.zst SECOND/rootfs.cpio.zst ALLOW (root, in toweros-builder), which
+# holds the archives entry by entry too; every entry carries its why. Any other difference is a build that does not
+# reproduce: its inputs or its steps gave other bytes.
+
+# ---- the manifest: the build's id, its instant (TOWEROS_BUILD_DATE, and TOWEROS_EPOCH, the same instant in seconds:
+# ---- each build's own, which its id is dated by and a layer of the base is stamped with) and the second's
+# ---- `# inputs-from` line, which names the first. Its revision, its inputs date, the modloop's sha256, the indexes,
+# ---- the packages, the inputs and the builder are the same: they are compared
+except etc/toweros-manifest ^(TOWEROS_ID=|TOWEROS_BUILD_DATE=|TOWEROS_EPOCH=|# inputs-from )
+
+# ---- apk's own log of the base install: image.sh's `apk add --root /tmp/S …` writes one `Running `apk add …` at
+# ---- <wall clock>` line (apk ignores SOURCE_DATE_EPOCH), so it differs between any two builds; every other line of
+# ---- the log is compared
+except var/log/apk.log ^Running `apk add .*` at [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$

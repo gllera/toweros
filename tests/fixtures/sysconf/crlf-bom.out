@@ -1,0 +1,5 @@
+host	-	-	
+host	-	name	tower
+nic	lan0	-	
+nic	lan0	mac	02:00:00:00:00:10
+module	samba	-	

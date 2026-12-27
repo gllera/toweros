@@ -1,0 +1,20 @@
+# Runs every suite of the repository's tests, strictly: a skip fails, but check-neg's, which needs a
+# build of this tree and CI makes none.
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30 # a hang ends here, not at GitHub's own limit of 6 hours
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: tools/tw test --strict --allow-skip check-neg

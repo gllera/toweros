@@ -1,0 +1,4 @@
+smartctl 7.5 2025-04-30 r5714 [x86_64-linux-6.18.66-0-lts] (local build)
+Copyright (C) 2002-25, Bruce Allen, Christian Franke, www.smartmontools.org
+
+Smartctl open device: /dev/disk/by-id/ata-Example_HDD_16TB_EXAMPLEHDD01 failed: No such device

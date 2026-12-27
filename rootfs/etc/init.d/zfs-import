@@ -1,0 +1,51 @@
+#!/sbin/openrc-run
+# zfs-import (design §3.7): replaces zfs-openrc's script, which imports only what a zpool.cache lists.
+# Imports nvme by id with no cachefile (retried every 5 s for 30 s: a by-id link can lag udev-settle) and mounts its
+# datasets; this service passes or fails on nvme alone. A failure's line, eerror and kmsg, ends with the last two lines
+# the command printed on stderr (lib.sh's tw_try).
+# No stop(): pools are never exported at shutdown. hostid stays 0 (no /etc/hostid).
+# shellcheck shell=ash disable=SC2034
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=zfs-import
+IMPORT_RETRY_S=5
+IMPORT_MAX_S=30
+
+description="Import the nvme pool by id (no cachefile) and mount its datasets"
+
+depend() {
+	after udev-settle
+	before tower-state
+}
+
+start() {
+	if tw_flag noimport; then
+		einfo "zfs-import: skipped (noimport)"
+		tw_log "$TW_TAG" "skipped (noimport)"
+		return 0
+	fi
+	if ! zpool list -H -o name nvme > /dev/null 2>&1; then
+		ebegin "Importing pool nvme"
+		# a by-id link that is not there yet right after udev-settle is transient (seen at boot): retry every
+		# IMPORT_RETRY_S for IMPORT_MAX_S before failing the service (and, on a trial, the boot)
+		tries=1
+		until tw_try zpool import -N -d /dev/disk/by-id -o cachefile=none nvme; do
+			if [ $(((tries - 1) * IMPORT_RETRY_S)) -ge "$IMPORT_MAX_S" ]; then
+				eend 1
+				eerror "zpool import of nvme failed ($tries tries over ${IMPORT_MAX_S} s)${TW_ERR:+: $TW_ERR}"
+				tw_log "$TW_TAG" "zpool import of nvme failed ($tries tries over ${IMPORT_MAX_S} s)${TW_ERR:+: $TW_ERR}"
+				return 1
+			fi
+			tw_log "$TW_TAG" "zpool import of nvme failed (try $tries)${TW_ERR:+: $TW_ERR}: retry in ${IMPORT_RETRY_S} s"
+			sleep "$IMPORT_RETRY_S"
+			tries=$((tries + 1))
+		done
+		[ "$tries" -gt 1 ] && tw_log "$TW_TAG" "nvme imported after $tries tries"
+		eend 0
+	fi
+	ebegin "Mounting ZFS datasets"
+	tw_try zfs mount -a
+	rc=$?
+	eend $rc ${TW_ERR:+"$TW_ERR"}
+	[ "$rc" -eq 0 ] || tw_log "$TW_TAG" "zfs mount -a failed (rc $rc)${TW_ERR:+: $TW_ERR}"
+	return $rc
+}

@@ -1,0 +1,91 @@
+# tests/fixtures/compare-roots/layer.allow: what may differ between the image built before the site layer (from the
+# commit before its first change) and after it (R171). Read by tools/compare-roots.sh; every entry carries its why.
+
+# ---- packages the layer builder brings (OLD never had them, so only NEW's own files are excused)
+# apk-tools is the layer builder's own tool on the target (it installs a module's packages at build time).
+pkg apk-tools
+# alpine-keys holds the keys apk checks the module packages against (the base now carries /etc/apk/keys).
+pkg alpine-keys
+# zstd compresses the layer (level 19, R5) inside the image.
+pkg zstd
+# libapk is apk-tools' shared library (its own package, origin apk-tools). The first real run (2026-12-05) showed
+# these four packages as the only ones NEW has and OLD lacks; zstd-libs was already in OLD.
+pkg libapk
+
+# ---- the apk db and world list record the packages above
+path lib/apk/db/*
+path etc/apk/world
+
+# ---- every timezone: the base keeps tzdata's whole zoneinfo tree ([host] timezone picks one, R171 (j)); OLD carried
+# ---- the site's one zone alone
+path usr/share/zoneinfo/*
+
+# ---- the layer's own state and the module copies
+path etc/toweros/site/*
+path etc/toweros/layer.manifest
+path etc/toweros/pools
+path usr/share/toweros/modules/*
+path usr/share/toweros/system.schema
+
+# ---- /run/samba: the samba-server apk ships it; the old image carried it, but /run is OpenRC's tmpfs so it was always
+# ---- hidden at boot; samba's init `checkpath` makes it. layer_packages now drops a package's runtime dirs.
+path run/samba
+
+# ---- what the second apk transaction (the layer's packages) leaves behind
+# apk's log of its transactions: the old image's one records the base's own install, which then included samba and nfs.
+# The base's install no longer has them, and the layer's `apk add` runs with --logfile=no (a build log holds wall-clock
+# times and the builder's temp path, so it would break the layer's reproducibility; /var/log is a dataset on the host).
+path var/log/apk.log
+# BusyBox adduser/addgroup keep a backup of passwd, group and shadow, the file as it stood before their last edit:
+# rpcbind's pre-install adds `rpc` during the layer's install (after qemu), the old image added it in the base's one,
+# so the backups differ; the live files are compared as `lines` below.
+path etc/passwd-
+path etc/group-
+path etc/shadow-
+
+# ---- the six helpers the layer adds under usr/lib/toweros, and the builder under libexec
+path usr/lib/toweros/layer-checks.sh
+path usr/lib/toweros/layer.sh
+path usr/lib/toweros/modules.sh
+path usr/lib/toweros/sections.sh
+path usr/lib/toweros/site.sh
+path usr/lib/toweros/sysconf.awk
+path usr/libexec/toweros/layer-build
+
+# ---- files the layer now renders from system.conf: the same settings, written differently (comments, blank lines
+# ---- and spacing differ; the active lines, their order, the mode and the owner are the same)
+active etc/hostname
+active etc/hosts
+active etc/network/interfaces
+active etc/udev/rules.d/70-toweros-net.rules
+active etc/modprobe.d/zfs.conf
+active etc/resolv.conf
+active etc/conf.d/syslog
+active etc/smartd.conf
+active etc/conf.d/smartd
+active etc/conf.d/beszel-agent
+# comment-only changes: the module's own comments replace the base's (a pool's disks, the module's [fetch])
+# beszel-agent's init script: one header comment line names the module's [fetch] instead of config/beszel.pin.
+except etc/init.d/beszel-agent ^# towerOS beszel-agent
+active etc/toweros/host.conf
+active etc/ssh/sshd_config
+active etc/samba/smb.conf
+active etc/conf.d/nfs
+
+# ---- files whose line order the layer changes (the same set of lines)
+# cron: the layer writes the entries module by module.
+lines etc/crontabs/root
+# nfs-utils' `rpc` user now comes from a second apk transaction: the same ids, another line order.
+lines etc/passwd
+lines etc/group
+lines etc/shadow
+
+# ---- one file becomes two: the base's modprobe options plus the site's
+union etc/modprobe.d/toweros.conf etc/modprobe.d/toweros.conf etc/modprobe.d/site.conf
+
+# ---- the manifest. Differ in any two builds: the build id and revision, and the builder image's id and tools hash
+# ---- (`# builder`: only the image=sha256:... id differs, one per docker build; the tag and the tools hash are equal). INPUTS_DATE is the instant --fetch ran, and the modloop was
+# ---- stamped with it (image.sh) when this was recorded, so MODLOOP_SHA differed with it while the modloop's files were
+# ---- identical (the two unpacked trees compared equal on 2026-12-05); R191 gave it the index's epoch, and 2026-12-13 the
+# ---- later builddate of linux-lts and zfs-lts. `# layer` is new, as are the `# pkg` lines of the packages above.
+except etc/toweros-manifest ^(TOWEROS_ID=|TOWEROS_GIT_REV=|TOWEROS_INPUTS_DATE=|TOWEROS_MODLOOP_SHA256=|# layer |# builder |# pkg (apk-tools|alpine-keys|libapk|zstd)-[0-9])

@@ -1,0 +1,17 @@
+# tests/fixtures/compare-roots/build.allow: what may differ between one commit built by the sh orchestration and
+# by the Python one (the move to Python): the sh original's `--local --fetch` in one clone, `sh build.sh --local
+# --fetch` (tools/tw build) in another clone of the same commit, back to back under one SOURCE_DATE_EPOCH. Read by
+# tools/compare-roots.sh OLD/rootfs.cpio.zst NEW/rootfs.cpio.zst ALLOW (root, in toweros-builder); every entry carries
+# its why. image.sh and check.sh are the same sh in both builds, so only what differs between any two builds is listed.
+
+# ---- the manifest: the build id and the revision (one per build; equal when both clones allocate from the same tags
+# ---- at one commit), the inputs date (the instant each --fetch ran), the modloop's sha256 (image.sh stamped the
+# ---- modloop with the inputs date when this was recorded, so its files were the same and its bytes were not; R191
+# ---- gave it the index's epoch, and 2026-12-13 the later builddate of linux-lts and zfs-lts) and `# builder` (the
+# ---- builder image's id: one per docker build; its tag and tools hash are equal)
+except etc/toweros-manifest ^(TOWEROS_ID=|TOWEROS_GIT_REV=|TOWEROS_INPUTS_DATE=|TOWEROS_MODLOOP_SHA256=|# builder )
+
+# ---- apk's own log of the base install: image.sh's `apk add --root /tmp/S …` writes one `Running `apk add …` at
+# ---- <wall clock>` line (apk ignores SOURCE_DATE_EPOCH), so it differs between any two builds whatever runs them
+# ---- (layer.allow excuses the whole file for that and more); every other line of the log is compared
+except var/log/apk.log ^Running `apk add .*` at [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$

@@ -1,0 +1,27 @@
+# config/order.expect: start-order constraints check.sh proves with rc-depend (design §5.2 check 9, R22).
+# Format: one "<runlevel> <A> <B>" per line = in that runlevel's
+#   rc-depend -a -s -t ineed,iuse,iwant,iafter <the runlevel's services>
+# output, A comes before B. Both services are in that runlevel of config/runlevels.
+# sysinit: devfs, sysfs < watchdog < toweros-early < udev < udev-trigger < udev-settle
+sysinit devfs watchdog
+sysinit sysfs watchdog
+sysinit watchdog toweros-early
+sysinit toweros-early udev
+sysinit udev udev-trigger
+sysinit udev-trigger udev-settle
+# boot: sysctl < networking < sshd < toweros-bless
+boot sysctl networking
+boot networking sshd
+boot sshd toweros-bless
+# default: zfs-import < tower-state < {syslog, klogd, pstore-archive, virtlogd, libvirtd} < zfs-import-hdd
+default zfs-import tower-state
+default tower-state syslog
+default tower-state klogd
+default tower-state pstore-archive
+default tower-state virtlogd
+default tower-state libvirtd
+default syslog zfs-import-hdd
+default klogd zfs-import-hdd
+default pstore-archive zfs-import-hdd
+default virtlogd zfs-import-hdd
+default libvirtd zfs-import-hdd

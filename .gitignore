@@ -1,0 +1,8 @@
+# build outputs and fetched inputs never go in git. Anchored, so that no path inside rootfs/ can be silently
+# ignored (design §1, [E34]).
+/out/
+/cache/
+# Python's bytecode of the dev tools and their cases (tools/tw caches its own outside the tree; a bare `python3 -m
+# unittest` writes it here). A fork ignores its own dirs' in a .gitignore of each.
+/tools/towerdev/__pycache__/
+/tests/py/__pycache__/

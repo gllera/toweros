@@ -1,0 +1,25 @@
+#!/bin/sh
+# tools/tw COMMAND [ARGS…]: towerOS's build-host-side development tools, the Python package tools/towerdev/ (the standard
+# library only), from any directory (the repo is this file's ..; call it by its real path, not through a symlink):
+#   tw test [--changed] [--strict [--allow-skip S,…]] [-j N] [SUITE…]   every unit suite, each in its environment
+#   tw stage-inputs COMMAND …                       each stage's input set and its key
+#   tw compare-roots [--strict] OLD NEW ALLOW       two images' roots under an allow file (tools/compare-roots.sh; root;
+#                                                   --strict: the archives entry by entry too)
+#   tw build …, tw fetch …                          the image build (build.sh runs it) and its fetch (in the builder)
+#   tw deploy HOST ID [--reboot | --resume]         a build copied to the host, then its tower-update (README §6);
+#                                                   --reboot: then tower-reboot, and the wait for its bless
+#   tw boot-test [--keep | --check] [REV]           the template boots, inits, updates and blesses (QEMU, KVM)
+#   (tw --help lists them, and a fork's own: tools/towerdev/extension.py)
+# Runs `python3 -m towerdev COMMAND ARGS…`, one interpreter per call: towerdev/__main__.py checks the version first
+# and imports only the command it runs. PYTHONPATH=<repo>/tools; PYTHONSAFEPATH=1 so the current directory cannot
+# shadow a module (3.11+); the bytecode is cached outside the tree, under PYTHONPYCACHEPREFIX. Writes nothing itself.
+# Exit codes: the command's (2: usage); 2 with one line on stderr, nothing run, when python3 is missing or older than
+# 3.12 (`tw: python3 >= 3.12 is required (found <version|none>)`).
+# Environment: TW_PYTHON (python3): the interpreter, the version check's test hook; XDG_CACHE_HOME ($HOME/.cache): the
+# bytecode goes to $XDG_CACHE_HOME/toweros-pyc.
+here=$(cd "$(dirname "$0")/.." && pwd) || exit 2
+py=${TW_PYTHON:-python3}
+command -v "$py" > /dev/null 2>&1 || { echo "tw: python3 >= 3.12 is required (found none)" >&2; exit 2; }
+PYTHONPATH=$here/tools PYTHONSAFEPATH=1 PYTHONPYCACHEPREFIX=${XDG_CACHE_HOME:-$HOME/.cache}/toweros-pyc
+export PYTHONPATH PYTHONSAFEPATH PYTHONPYCACHEPREFIX
+exec "$py" -m towerdev "$@"

@@ -1,0 +1,2 @@
+system.conf: [host] name: missing (required)
+system.conf: [host] ip4: missing (required)

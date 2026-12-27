@@ -1,0 +1,4 @@
+# towerOS (design §3.15): the loopback. The site's bridge and address are its layer's ([nic], [bridge],
+# [host] ip4 and gw4 of system.conf, R171); there ifupdown-ng's bridge-ports selects the bridge executor.
+auto lo
+iface lo inet loopback

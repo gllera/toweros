@@ -1,0 +1,42 @@
+#!/sbin/openrc-run
+# towerOS beszel-agent (design §3.15): the upstream static binary, pinned by the module's [fetch beszel-agent].
+# KEY and LISTEN come from /etc/conf.d/beszel-agent. Supervised (respawned, at most 10 times in 5 minutes), run as
+# the unprivileged account beszel (the module's render.sh), its output in syslog under the tag beszel-agent.
+# Unprivileged it reads /proc, /sys (hwmon), statfs and the ZFS ARC (/proc/spl/kstat/zfs/arcstats, 0444); SMART is
+# off (SMART_DEVICES empty): smartctl needs root, and the agent wakes a disk it first sees in standby once. smartd
+# (-n standby) is the disks' monitor. LISTEN's port must be 1024 or above (no capability to bind below).
+
+name="beszel-agent"
+description="Beszel monitoring agent"
+command=/usr/local/bin/beszel-agent
+command_user="beszel:beszel"
+supervisor=supervise-daemon
+# both at daemon.info: the agent writes every log line to stderr, its level in the line (level=INFO, …), so daemon.err
+# would make each a syslog error, which syslog-remote forwards as one
+output_logger="logger -t beszel-agent -p daemon.info"
+error_logger="logger -t beszel-agent -p daemon.info"
+respawn_delay=5
+respawn_max=10
+respawn_period=300
+
+depend() {
+	need net
+	use logger
+	after tower-state
+}
+
+start_pre() {
+	if [ -z "$KEY" ] || [ -z "$LISTEN" ]; then
+		eerror "KEY and LISTEN must be set in /etc/conf.d/${RC_SVCNAME}"
+		return 1
+	fi
+	case "${LISTEN##*:}" in
+	'' | 0* | *[!0-9]*) eerror "LISTEN has no plain numeric port (no leading zero): $LISTEN"; return 1 ;;
+	[0-9] | [0-9][0-9] | [0-9][0-9][0-9] | 10[01][0-9] | 102[0-3])
+		eerror "LISTEN's port is below 1024, which the unprivileged agent cannot bind: $LISTEN"
+		return 1 ;;
+	esac
+	export KEY LISTEN
+	export SMART_DEVICES=
+	checkpath --directory --owner beszel:beszel --mode 0700 /var/lib/beszel-agent
+}

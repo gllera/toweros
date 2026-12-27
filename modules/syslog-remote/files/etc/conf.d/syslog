@@ -1,0 +1,3 @@
+# towerOS: 4096 KiB x 9 rotations (~40 MB) on the nvme/sys/log dataset, mounted by tower-state; -R forwards every line to the site's log store (udp), -L keeps the local file too.
+SYSLOGD_OPTS="-t -s 4096 -b 9 -R {{to}} -L"
+rc_after="tower-state"

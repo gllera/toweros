@@ -1,0 +1,3 @@
+# /etc/exports (design §3.11b, R149): towerOS exports nothing of its own. The operator's shares are the ones in
+# /var/lib/nfs/shares.exports (on nvme/sys/nfs), which the operator, or a tool of theirs, writes; the nfs init script
+# links /etc/exports.d/shares.exports to it, and exportfs reads this file and every /etc/exports.d/*.exports.

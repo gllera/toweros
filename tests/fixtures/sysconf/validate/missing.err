@@ -1,0 +1,2 @@
+system.conf: [host] ip4: missing (required)
+system.conf: [nic lan0] mac: missing (required)

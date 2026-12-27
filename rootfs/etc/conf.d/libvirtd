@@ -1,0 +1,4 @@
+# towerOS: stock rc_need kept [E17]; after the state datasets (/etc/libvirt/qemu, /var/lib/libvirt).
+# No oom setting (R21): QEMU would inherit it and the designated OOM victim VM would stop being it.
+rc_need="net"
+rc_after="tower-state"

@@ -1,0 +1,44 @@
+#!/bin/sh
+# /usr/libexec/toweros/import-hdd (design §3.8): started in the background by /etc/init.d/zfs-import-hdd.
+# Imports hdd by id with no cachefile (its own command: `zpool import nvme hdd` would import nvme *renamed* to hdd),
+# mounts its datasets, then starts samba when the image has samba=1 and nfs when it has nfs=1 (R149; lib.sh's
+# hdd_services names them). Any failure is logged (syslog + kmsg), the import's and the mount's lines ending with the
+# last two lines the command printed on stderr (lib.sh's tw_try: this program's own stdio is /dev/null); a server's
+# start runs with that /dev/null, never under tw_try: the daemon would keep tw_try's file, deleted, as its stderr for
+# life. The program exits 0: an hdd failure is never fatal, and neither server is then started.
+# shellcheck shell=ash
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=zfs-import-hdd
+
+say() {
+	logger -t zfs-import-hdd "$*" 2> /dev/null
+	tw_log "$TW_TAG" "$*"
+}
+
+if tw_flag noimport; then
+	say "skipped (noimport)"
+	exit 0
+fi
+
+if ! zpool list -H -o name hdd > /dev/null 2>&1; then
+	if ! tw_try zpool import -N -d /dev/disk/by-id -o cachefile=none hdd; then
+		say "zpool import of hdd failed; hdd stays unavailable (not fatal)${TW_ERR:+: $TW_ERR}"
+		exit 0
+	fi
+fi
+
+if ! tw_try zfs mount -a; then
+	say "zfs mount -a after the hdd import failed (not fatal)${TW_ERR:+: $TW_ERR}"
+	exit 0
+fi
+say "hdd imported and mounted"
+
+for s in $(hdd_services); do
+	grep -qx "$s=1" "$TW_ETC/toweros-features" 2> /dev/null || continue
+	if rc-service "$s" start; then
+		say "$s started"
+	else
+		say "rc-service $s start failed"
+	fi
+done
+exit 0

@@ -1,0 +1,4 @@
+# towerOS: 4096 KiB x 9 rotations (~40 MB) on the nvme/sys/log dataset, mounted by tower-state. A remote
+# log store is the site's: modules/syslog-remote adds -R HOST:PORT and -L (R171).
+SYSLOGD_OPTS="-t -s 4096 -b 9"
+rc_after="tower-state"

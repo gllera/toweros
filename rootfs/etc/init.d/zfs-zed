@@ -1,0 +1,31 @@
+#!/sbin/openrc-run
+# zfs-zed (design §3.15): replaces zfs-openrc's script. Its status() wrapper calls do_status → zfs_daemon_status,
+# which looks for a Fedora-style `status` helper with `command -v status`, finds that same status() function and
+# calls it again, until busybox sh overflows its stack (seen in a booted image: `rc-service zfs-zed status` →
+# "openrc-run.sh: segfault … in busybox"). Same daemon and arguments as upstream (zed forks and writes its own
+# pidfile; /etc/conf.d/zfs may add ZED_ARGS); OpenRC's own status and stop. No reload: upstream's sends SIGHUP,
+# on which this zed exits (measured in a booted image; restart instead). Like upstream, no zfs module (a noimport
+# boot loads none) → started without a daemon.
+# shellcheck shell=ash disable=SC2034
+
+description="ZFS Event Daemon"
+command=/usr/sbin/zed
+pidfile=/run/zed.pid
+
+depend() {
+	after zfs-import zfs-mount localmount
+}
+
+start_pre() {
+	[ -f /etc/conf.d/zfs ] && . /etc/conf.d/zfs
+	command_args="${ZED_ARGS:-} -p $pidfile"
+}
+
+start() {
+	if [ ! -d /sys/module/zfs ]; then
+		einfo "zfs-zed: no zfs module loaded; zed not started"
+		return 0
+	fi
+	default_start
+}
+

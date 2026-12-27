@@ -1,0 +1,192 @@
+#!/bin/sh
+# tower-stick-check: the monthly cold re-read of the boot stick (design §3.14, R36). Run by
+# /etc/crontabs/root `0 4 1 * *`. It never writes, remounts or syncs the stick. It checks:
+#   - cold_verify (page cache dropped, then sha256sum -c SHA256SUMS) on every toweros/*/ and gen/*/ dir but *.tmp;
+#   - EFI/BOOT/BOOTX64.EFI's sha256 against loader/toweros-bootx64.sha256 (written at provisioning, §2.8);
+#   - loader/loader.conf is exactly `timeout 3` + `reboot-on-error yes`, and loader/random-seed is absent;
+#   - every versioned entry: every line but `options` equals entry_conf's, `options` equals the version's own
+#     cmdline, exactly; each entry's version dir exists; no id has more than one entry file. An entry whose id has a
+#     gen/<id>/ dir is a generation's: its lines are entry_conf's with the base (gen_base) and its `options` are the
+#     layer manifest's cmdline words, then toweros/<base>/cmdline, exactly (lib.sh's entry_opts, both);
+#   - no twin: no loader/entries/*.conf.tmp holds the very bytes of an entry of its id, nor two entry files of one id
+#     the same bytes, no toweros/<id>.tmp or gen/<id>.tmp the whole tree of the dir <id> (lib.sh's entry_twins,
+#     dir_twins; each reported beside dup:<id> for an id with two entry files): maybe a cut rename's second name
+#     for the other's clusters [E30], which no writer may remove (gen_install refuses); each is said on stderr and in
+#     the kernel log with lib.sh's twin_said, the way out (fsck.vfat -r on the pulled stick). One with other bytes is a
+#     cut write's or copy's, ignored; two that could not be compared (a read failed) count as a twin, said so. Of the
+#     id bless marked (lib.sh's tw_failed_trial: a trial it did not bless), a counter-less entry twin of a counted one
+#     is the name to empty, its twin:<path> the counter-less one's, as bless's own refusal said it, with what the next
+#     install does: it prunes that id and clears bless's pin and mark.
+#   - every name the stick's dirs list is found by a lookup, and every file outside those dirs read whole: what a power
+#     cut leaves on free clusters (R202) is not, and the next writer to touch it gets the stick set read-only. Each is
+#     said on stderr and in the kernel log, with lib.sh's stick_fat_said, the way out (fsck.vfat -a on the pulled stick).
+# BOOTX64 and the entry lines are the stick bytes whose rot stops every boot, or halts a blessed one.
+# Result: one line `<epoch> ok|fail <n-versions> <detail>` appended to /var/log/toweros/stick-check when
+# /var/log is the nvme/sys/log dataset, else to /run/toweros/stick-check (tower-health reports the newest).
+# Detail: on ok the version ids verified (<n-versions> counts toweros/* only); on fail one token per fault: <id> (a
+# version dir failed its re-read), gen:<id> (a generation dir did), lock (the stick lock cannot be taken: its file
+# cannot be opened, or flock fails; the entries are then read unlocked; named once, however many of the lock's call
+# sites meet it), bootx64,
+# loader.conf, random-seed, entry:<file>, twin:<path> (the *.tmp's, relative to the stick: loader/entries/<file>,
+# toweros/<id>.tmp, gen/<id>.tmp), dup:<id>, unread (once, however many names), no-versions, no-entries.
+# Exit 0 = ok, 1 = fail.
+# shellcheck source=SCRIPTDIR/../../lib/toweros/lib.sh
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=stick-check
+
+bad=
+fault() { case " $bad " in *" $1 "*) ;; *) bad="$bad $1" ;; esac; }
+
+mkdir -p "$TW_RUN/toweros"
+# The stick lock, shared, held only around what the writers change: the entries, loader.conf and random-seed.
+# The writers hold it exclusively while they change the stick: bless, gen.sh's gen_install (for tower-update and
+# tower-config boot) and tower-config edit; bless takes it with a blocking flock just before its rename: a reader
+# holding it through the cold re-read (~0.6 GB from USB; minutes on a degraded stick, for ever on one hung in
+# D-state) would stall a trial's bless into the backstop's hard reboot, and make a writer refuse. Committed version
+# and generation dirs are never changed in place; gen_install only creates *.tmp ones (skipped) and deletes old ones
+# (its prune, step 6), so the re-read runs unlocked. A reader may wait for a
+# writer (busybox flock has no -w); a writer never waits for this check longer than a few small reads.
+# Opened as gen.sh opens it (lib.sh's tw_stick_fd): a lock file that cannot be opened makes lock() return non-zero, as
+# does a flock that fails; the call sites name either fault `lock` and read on unlocked.
+lock() { tw_stick_fd && flock -s 9; }
+unlock() { exec 9>&-; }
+# unread PATH: PATH, a name its dir lists, is one no lookup finds, or a file no read gets whole
+unread() { [ ! -e "$1" ] || { [ -f "$1" ] && ! cat "$1" > /dev/null 2>&1; }; }
+# unread_in DIR: each such PATH under DIR, a line each; the dirs cold_verify re-reads are looked up, not entered
+unread_in() (
+	for p in "$1"/* "$1"/.[!.]*; do
+		case $p in "$1/*" | "$1/.[!.]*") continue ;; esac # no such name: the pattern itself
+		if unread "$p"; then
+			echo "$p"
+		elif [ -d "$p" ]; then
+			case $p in
+			*.tmp) unread_in "$p" ;;
+			"$TW_STICK"/toweros/* | "$TW_STICK"/gen/*) ;;
+			*) unread_in "$p" ;;
+			esac
+		fi
+	done
+)
+
+# 1. version dirs and generation dirs, cold, unlocked. A dir that fails is re-checked under the lock: one deleted
+# meanwhile by a writer (whose run holds the lock until it is done) is neither a fault nor counted.
+n=0 ids=''
+for d in "$TW_STICK"/toweros/*/; do
+	[ -d "$d" ] || continue
+	d=${d%/}
+	id=${d##*/}
+	case $id in *.tmp) continue ;; esac
+	if cold_verify "$d"; then
+		n=$((n + 1)) ids="$ids $id"
+		continue
+	fi
+	lock || fault lock
+	if [ -d "$d" ]; then
+		n=$((n + 1))
+		fault "$id"
+	fi
+	unlock
+done
+for d in "$TW_STICK"/gen/*/; do
+	[ -d "$d" ] || continue
+	d=${d%/}
+	id=${d##*/}
+	case $id in *.tmp) continue ;; esac
+	cold_verify "$d" && continue
+	lock || fault lock
+	[ ! -d "$d" ] || fault "gen:$id"
+	unlock
+done
+[ "$n" -gt 0 ] || fault no-versions
+# the unread names, unlocked too; each is held under the lock in step 3, where its dir must still list it
+unr=$(unread_in "$TW_STICK")
+# twin dirs (lib.sh's dir_twins: both trees read whole, when a *.tmp dir has its <id> beside it), unlocked as the
+# re-read is; each is held under the lock in step 3, where it must still be there (a writer, whose run holds the lock
+# until it is done, leaves no *.tmp dir beside its <id>: it renames it, removes it, or refuses a twin)
+dtw=$(dir_twins)
+
+# 2. the boot loader (read after the last drop_caches, so from the medium too). BOOTX64.EFI and its sha256 are
+# written only at provisioning: no lock.
+want=$(awk 'NR == 1 { print $1 }' "$TW_STICK/loader/toweros-bootx64.sha256" 2> /dev/null)
+got=$(sha256sum < "$TW_STICK/EFI/BOOT/BOOTX64.EFI" 2> /dev/null | cut -d' ' -f1)
+[ -n "$want" ] && [ "$want" = "$got" ] || fault bootx64
+
+lock || fault lock
+[ -f "$TW_STICK/loader/loader.conf" ] &&
+	[ "$(cat "$TW_STICK/loader/loader.conf")" = "$(loader_conf)" ] || fault loader.conf
+[ ! -e "$TW_STICK/loader/random-seed" ] || fault random-seed
+
+# 3. the entries
+entries=$(entries_list 2> /dev/null)
+[ -n "$entries" ] || fault no-entries
+seen='' dups=''
+for f in $entries; do
+	entry_parse "$f" || continue
+	case " $seen " in
+	*" $E_ID "*) case " $dups " in *" $E_ID "*) ;; *) dups="$dups $E_ID" ;; esac ;;
+	*) seen="$seen $E_ID" ;;
+	esac
+	p=$TW_STICK/loader/entries/$f
+	gb=
+	# the options gen_install writes (lib.sh's entry_opts): a generation's layer words, then its base's cmdline; a plain
+	# version's cmdline alone. Options it refuses (not one line, a refused word) are no entry a writer made.
+	if [ -d "$TW_STICK/gen/$E_ID" ]; then
+		gb=$(gen_base "$E_ID")
+		opts=$(entry_opts "$TW_STICK/toweros/$gb" "$TW_STICK/gen/$E_ID") || { fault "entry:$f"; continue; }
+	else
+		opts=$(entry_opts "$TW_STICK/toweros/$E_ID") || { fault "entry:$f"; continue; }
+	fi
+	ol=$(grep '^options ' "$p")
+	if [ "$(entry_conf "$E_ID" "$opts" ${gb:+"$gb"} | grep -v '^options ')" != "$(grep -v '^options ' "$p")" ] ||
+		[ "$(printf '%s\n' "$ol" | grep -c .)" -ne 1 ]; then
+		fault "entry:$f"
+		continue
+	fi
+	[ "${ol#options }" = "$opts" ] || fault "entry:$f"
+done
+# the twins (lib.sh's entry_twins, under the lock; the twin dirs read above, still there): maybe a cut rename's second
+# name for the other's clusters [E30], which gen_install refuses to prune: a fault, twin:<path>, and twin_said's way
+# out on stderr and in the kernel log. Names are ids and .tmp: no blank. twin [-u] TMP KEPT: -u, the two could not be
+# compared (a read failed)
+twin() {
+	_twu=
+	[ "$1" != -u ] || { _twu=-u; shift; }
+	fault "twin:$1"
+	_tw=$(twin_said ${_twu:+"$_twu"} "$1" "$2")
+	tw_log "$TW_TAG" "$_tw"
+	printf 'tower-stick-check: %s\n' "$_tw" >&2
+}
+while read -r a b u; do
+	[ -z "$a" ] || twin ${u:+-u} "loader/entries/$a" "loader/entries/$b"
+done <<- EOF
+	$(entry_twins)
+EOF
+while read -r a b u; do
+	[ -n "$a" ] && [ -d "$TW_STICK/$a" ] && [ -d "$TW_STICK/$b" ] && twin ${u:+-u} "$a" "$b"
+done <<- EOF
+	$dtw
+EOF
+while IFS= read -r p; do
+	for q in "${p%/*}"/* "${p%/*}"/.[!.]*; do
+		[ -n "$p" ] && [ "$q" = "$p" ] && unread "$p" || continue
+		fault unread
+		w="${p#"$TW_STICK"/} cannot be looked up or read, maybe on free clusters: $(stick_fat_said)"
+		tw_log "$TW_TAG" "$w"
+		printf 'tower-stick-check: %s\n' "$w" >&2
+	done
+done <<- EOF
+	$unr
+EOF
+unlock
+for x in $dups; do fault "dup:$x"; done
+
+# 4. the result
+if [ -n "$bad" ]; then line="$(date +%s) fail $n$bad"; else line="$(date +%s) ok $n$ids"; fi
+out=$(tw_record_file stick-check)
+printf '%s\n' "$line" >> "$out"
+printf '%s\n' "$line"
+if [ -n "$bad" ]; then
+	tw_log "$TW_TAG" "stick re-read failed:$bad (see $out)"
+	exit 1
+fi
+exit 0

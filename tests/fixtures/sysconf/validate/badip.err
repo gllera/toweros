@@ -1,0 +1,1 @@
+system.conf: [host] ip4: '10.0.0.300/24' is not ip4cidr-or-dhcp

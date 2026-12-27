@@ -1,0 +1,3 @@
+[    0.000000] Linux version 6.18.66-0-lts (buildozer@build-3-24-x86_64) (gcc (Alpine 15.2.0) 15.2.0, GNU ld (GNU Binutils) 2.45.1) #1-Alpine SMP PREEMPT_DYNAMIC 2026-11-20 09:04:39
+[    0.000000] Command line: initrd=\toweros\toweros-20261003.1\intel-ucode.img initrd=\toweros\toweros-20261003.1\rootfs.cpio.zst isolcpus=2-7 intel_iommu=on iommu=pt cpufreq.default_governor=performance panic=10 watchdog_thresh=30 pstore.kmsg_bytes=4096
+[    0.000000] x86/tme: not enabled by BIOS

@@ -1,0 +1,5 @@
+# /etc/conf.d/watchdog (towerOS, design §3.4, R124): busybox watchdog on softdog (nowayout=1 soft_panic=1 from
+# modprobe.d). -T 360: WDIOC_SETTIMEOUT 360 s and a ping every 180 s (T/2). softdog fires on its first expiry, 360 s
+# after the last ping, and panics; panic=10 resets the board ~10 s later. Never stop this service by hand.
+WATCHDOG_OPTS="-T 360"
+WATCHDOG_DEV=/dev/watchdog

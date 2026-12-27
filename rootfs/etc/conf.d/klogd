@@ -1,0 +1,3 @@
+# towerOS: start once /var/log is the dataset; early messages wait in the ring buffer.
+KLOGD_OPTS=""
+rc_after="tower-state"

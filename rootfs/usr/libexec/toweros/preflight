@@ -1,0 +1,57 @@
+#!/bin/sh
+# /usr/libexec/toweros/preflight: a base checks the host before it installs (R194, design §3.15). It runs each check
+# of a base, DIR/usr/share/toweros/preflight.d/*.sh, by sh in LC_ALL=C order, against the running host, and writes
+# nothing. POSIX sh (BusyBox ash, dash).
+#
+# preflight [--root DIR]
+#   --root DIR  the base's root, unpacked (default /: the running base's own). gen_build runs the new base's on the
+#               root it unpacked for the layer build, when that base is not the running one (tower-update's step 10,
+#               tower-config's --base); tw deploy runs it from the copy on a host whose base has none (R194)
+# A check is the new base's code run with the running base's tools, as its layer-build is (R174 item 2): it reads the
+# host, writes nothing, and prints only lines "FAIL <check>: <text>" (the host must change before this base installs)
+# and "WARN <check>: <text>" (said, never refused) on stdout; blank lines are nothing. Each is printed here after
+# "preflight: ", in the checks' order. A check that exits non-zero with no FAIL line is one: "FAIL <check>: the check
+# failed (rc N)"; a line of any other form is one too: "FAIL <check>: an unexpected line: <line>". <check> is the
+# file's name without .sh; a file without .sh is no check. A check's stdin is /dev/null, its stderr this one's.
+# Exit: 0 no FAIL line (WARN lines may be printed); 2 a FAIL line, or the usage (on stderr, nothing run).
+# A check's environment: LC_ALL=C; PF_BASE, DIR without its trailing / (empty for /), whose files a check may read (its
+# etc/toweros-manifest, say); PF_ROOT (empty), the test hook: the prefix of every host path a check reads
+# (tests/preflight.test.sh points it at a fixture tree).
+LC_ALL=C
+export LC_ALL
+
+usage() { echo 'preflight: usage: preflight [--root DIR]' >&2; exit 2; }
+case $# in
+0) root=/ ;;
+2) [ "$1" = --root ] || usage; root=$2 ;;
+*) usage ;;
+esac
+[ -d "$root" ] || { echo "preflight: --root $root is not a directory" >&2; exit 2; }
+PF_BASE=${root%/}
+PF_ROOT=${PF_ROOT:-}
+export PF_BASE PF_ROOT
+
+rc=0
+for f in "$PF_BASE"/usr/share/toweros/preflight.d/*.sh; do
+	[ -f "$f" ] || continue
+	c=${f##*/}
+	c=${c%.sh}
+	out=$(sh "$f" < /dev/null)
+	crc=$?
+	said=$(printf '%s\n' "$out" | while IFS= read -r l; do
+		case $l in
+		'') ;;
+		'FAIL '?*': '* | 'WARN '?*': '*) printf 'preflight: %s\n' "$l" ;;
+		*) printf 'preflight: FAIL %s: an unexpected line: %s\n' "$c" "$l" ;;
+		esac
+	done)
+	if printf '%s\n' "$said" | grep -q '^preflight: FAIL '; then
+		rc=2
+	elif [ "$crc" -ne 0 ]; then
+		said="$said${said:+
+}preflight: FAIL $c: the check failed (rc $crc)"
+		rc=2
+	fi
+	[ -z "$said" ] || printf '%s\n' "$said"
+done
+exit "$rc"

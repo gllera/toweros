@@ -1,0 +1,36 @@
+  pool: hdd
+ state: DEGRADED
+status: One or more devices could not be used because the label is missing or
+	invalid.  Sufficient replicas exist for the pool to continue
+	functioning in a degraded state.
+action: Replace the device using 'zpool replace'.
+   see: https://openzfs.github.io/openzfs-docs/msg/ZFS-8000-4J
+  scan: resilvered 3.64T in 05:30:00 with 0 errors on Sat Oct  3 10:00:00 2026
+config:
+
+	NAME                                       STATE     READ WRITE CKSUM
+	hdd                                        DEGRADED     0     0     0
+	  mirror-0                                 DEGRADED     0     0     0
+	    ata-Example_HDD_16TB_EXAMPLEHDD02      ONLINE       0     0     0
+	    ata-Example_HDD_16TB_EXAMPLEHDD01      UNAVAIL      0     0     0
+	cache
+	  nvme-Example_NVMe_SSD_2TB_EXAMPLENVME03  ONLINE       0     0     0
+
+errors: No known data errors
+
+  pool: nvme
+ state: ONLINE
+status: One or more devices has experienced an error resulting in data
+	corruption.  Applications may be affected.
+action: Restore the file in question if possible.  Otherwise restore the
+	entire pool from backup.
+   see: https://openzfs.github.io/openzfs-docs/msg/ZFS-8000-8A
+config:
+
+	NAME                                         STATE     READ WRITE CKSUM
+	nvme                                         ONLINE       0     0     0
+	  mirror-0                                   ONLINE       0     0     0
+	    nvme-Example_NVMe_SSD_2TB_EXAMPLENVME01  ONLINE       0     0     2
+	    nvme-Example_NVMe_SSD_2TB_EXAMPLENVME02  ONLINE       0     0     0
+
+errors: 1 data errors, use '-v' for a list

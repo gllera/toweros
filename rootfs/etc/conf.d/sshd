@@ -1,0 +1,3 @@
+# towerOS (R20): an explicit need silences the ListenAddress ewarn and keeps the dependency on the bridge.
+# No oom setting (R21): OpenSSH gives its listener -1000 itself and restores sessions to 0.
+rc_need="networking"

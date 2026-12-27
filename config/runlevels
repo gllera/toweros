@@ -1,0 +1,33 @@
+# config/runlevels: the base's /etc/runlevels (design §3.15, R7); a site's modules add their [service]
+# runlevels in its layer (R171).
+# Format: one "<runlevel> <service>" per line; list order is the intended start order within a runlevel.
+sysinit devfs
+sysinit sysfs
+sysinit watchdog
+sysinit toweros-early
+sysinit cgroups
+sysinit udev
+sysinit udev-trigger
+sysinit udev-settle
+boot hwclock
+boot modules
+boot sysctl
+boot hostname
+boot networking
+boot sshd
+boot toweros-bless
+default zfs-import
+default tower-state
+default syslog
+default klogd
+default pstore-archive
+default chronyd
+default acpid
+default zfs-zed
+default crond
+default virtlogd
+default libvirtd
+default libvirt-guests
+default zfs-import-hdd
+shutdown killprocs
+shutdown mount-ro

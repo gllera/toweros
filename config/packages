@@ -1,0 +1,39 @@
+# The base package set (design §1, R4), one Alpine name per line. Installed offline into the staging root
+# from the frozen mirror (build/image.sh step 2), with every module's packages (each module.conf's [packages]). A
+# `!name` line is an apk world constraint, never fetched.
+alpine-baselayout
+busybox
+busybox-openrc
+openrc
+eudev
+kmod
+ifupdown-ng
+iproute2
+openssh-server
+openssh-keygen
+# chrony built with NTS, which chrony.conf's servers need (R182): Alpine's `chrony` is built without it (`chronyd -v`:
+# -NTS); chrony-nts is the same chronyd and chronyc with it, provides chrony and keeps chrony-common and chrony-openrc
+chrony-nts
+qemu-system-x86_64
+qemu-img
+libvirt-daemon
+libvirt-qemu
+libvirt-client
+libvirt-daemon-openrc
+swtpm
+zfs
+zfs-openrc
+zfs-udev
+smartmontools
+coreutils
+tzdata
+ovmf
+# the site layer (R171): the base's own layer-build packs it with zstd (layer_cpio). No apk on the target: every
+# module's packages come with the base
+zstd
+# util-linux blkid: PARTUUID= lookups for stick_find (busybox findfs knows only LABEL=/UUID=) (R4, [E39])
+blkid
+# util-linux wipefs: the operator clears a disk with it before tower-init, which never wipes (R189)
+wipefs
+# no python bytecode cache in the RAM root (-11.1 MiB, pkg §2) (R4)
+!python3-pycache-pyc0

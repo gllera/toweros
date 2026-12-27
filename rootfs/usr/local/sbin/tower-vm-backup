@@ -1,0 +1,113 @@
+#!/bin/sh
+# tower-vm-backup SRC DST: a crash-consistent replica of one VM's disk: its zvol, or the filesystem that holds its
+# image file (R199: that dataset alone, none under it) (design §3.14, R147, R150). Run by /etc/crontabs/root
+# `30 1 * * *` for nvme/vms/<vm>/disk0 → hdd/backups/vms/<vm>/disk0, for each VM disk after another in that one line.
+# It does:
+#   1. zfs snapshot SRC@bk-<UTC yyyymmdd-HHMMSS>;
+#   2. zfs send -w SRC@new, incremental from the newest bk- snapshot SRC and DST both have, full when DST is absent
+#      (its parent is created), into zfs recv -u -o readonly=on DST, with -o volmode=none for a zvol (no device) or
+#      -o canmount=noauto for a filesystem (mounted only by hand). Raw: an encrypted dataset travels as its
+#      ciphertext, its key need not be loaded, and DST stays locked under the same key;
+#   3. prune: SRC keeps its newest TW_BK_KEEP_SRC bk- snapshots, DST its newest TW_BK_KEEP_DST. Snapshots not
+#      named bk-* are never touched, and the newest (the next run's base) is always kept.
+# Newest is by the pool's order (createtxg: SRC's as they were made, DST's as they were received), never by the stamp,
+# which is wrong for a night whose clock was (R203). A stamp SRC or DST has already is not given again: the run waits
+# for the clock's next one, up to 10 s.
+# Refuses, exit 2, nothing written but one tw_log record (R164; usage logs none): usage; another run holds
+# $TW_RUN/toweros/vm-backup.lock; SRC is not a volume or a filesystem; DST's pool is not imported; no free stamp in
+# those 10 s; DST exists with no bk- snapshot in common with SRC (no base: `zfs rename` DST aside and the next run
+# sends a full stream). Fails, exit 1, when the snapshot, the stream or the receive fails: DST is as it was (a receive
+# is atomic) and the new snapshot is destroyed on SRC, unless DST did receive it (a send that failed after its whole
+# stream): then both keep it, the next run's base.
+# Result: one line `<epoch> ok|fail <src> <snap> full|incr:<base> written=<bytes> secs=<n>[ <detail>]` appended to
+# /var/log/toweros/vm-backup when /var/log is the nvme/sys/log dataset, else to /run/toweros/vm-backup; a fail's
+# detail is `snapshot`, `recv rc R (send rc S)` or `send rc S` (a receive that stops early kills the send with SIGPIPE,
+# so a failed receive is named first), and a fail is also one tw_log record. tower-health reports each source's newest
+# line (vm_backup), which the monitor judges (R164).
+# Environment: TW_BK_KEEP_SRC [3], TW_BK_KEEP_DST [30] (each at least 1), TW_BK_STAMP [date -u +%Y%m%d-%H%M%S].
+# shellcheck source=SCRIPTDIR/../../lib/toweros/lib.sh
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=vm-backup
+PATH=$PATH:/usr/sbin:/sbin # crond's PATH has no sbin
+: "${TW_BK_KEEP_SRC:=3}" "${TW_BK_KEEP_DST:=30}"
+case $TW_BK_KEEP_SRC in '' | *[!0-9]* | 0) TW_BK_KEEP_SRC=1 ;; esac
+case $TW_BK_KEEP_DST in '' | *[!0-9]* | 0) TW_BK_KEEP_DST=1 ;; esac
+
+usage() { echo 'usage: tower-vm-backup SRC-DATASET DST-DATASET (pool/…, both)' >&2; exit 2; }
+refuse() { echo "tower-vm-backup: $*" >&2; tw_log "$TW_TAG" "$src → $dst refused: $*"; exit 2; }
+[ $# -eq 2 ] || usage
+src=$1 dst=$2
+case $src in */*) ;; *) usage ;; esac
+case $dst in */*) ;; *) usage ;; esac
+
+mkdir -p "$TW_RUN/toweros"
+exec 9> "$TW_RUN/toweros/vm-backup.lock"
+flock -n 9 || refuse "another run holds $TW_RUN/toweros/vm-backup.lock"
+
+case $(zfs get -H -o value type "$src" 2> /dev/null) in
+volume) quiet=volmode=none ;;
+filesystem) quiet=canmount=noauto ;;
+*) refuse "$src is not a volume or a filesystem" ;;
+esac
+zpool list -H -o name "${dst%%/*}" > /dev/null 2>&1 || refuse "pool ${dst%%/*} is not imported"
+
+bk_list() { # bk_list DATASET: its bk- snapshot names, in the order the pool made them, oldest first
+	zfs list -H -o name -t snapshot -s createtxg "$1" 2> /dev/null | sed -n 's/^.*@\(bk-[0-9]\{8\}-[0-9]\{6\}\)$/\1/p'
+}
+exists() { zfs list -H -o name "$1" > /dev/null 2>&1; }
+
+src_snaps=$(bk_list "$src") dst_snaps=$(bk_list "$dst")
+# a stamp given before (the clock was ahead, or went back) would make two snapshots pass for one common base
+n=0
+while new=bk-${TW_BK_STAMP:-$(date -u +%Y%m%d-%H%M%S)}; printf '%s\n' "$src_snaps" "$dst_snaps" | grep -qxF "$new"; do
+	[ "$n" -lt 10 ] || refuse "$new exists already on $src or $dst, and the clock gave no other stamp in 10 s: set the clock"
+	n=$((n + 1))
+	sleep 1
+done
+base=
+if exists "$dst"; then
+	for s in $src_snaps; do printf '%s\n' "$dst_snaps" | grep -qxF "$s" && base=$s; done
+	[ -n "$base" ] || refuse "$dst exists with no bk- snapshot in common with $src: zfs rename it aside for a full send"
+	mode=incr:$base
+else
+	mode=full
+	exists "${dst%/*}" || zfs create -p "${dst%/*}" || refuse "cannot create ${dst%/*}"
+fi
+
+# the result
+result() { # result ok|fail SNAP WRITTEN SECS [DETAIL]
+	out=$(tw_record_file vm-backup)
+	echo "$(date +%s) $1 $src $2 $mode written=$3 secs=$4${5:+ $5}" >> "$out"
+	[ "$1" = ok ] || tw_log "$TW_TAG" "$src → $dst failed: ${5:-?} (see $out)"
+}
+
+t0=$(date +%s)
+fail() { # fail DETAIL: undo the snapshot unless DST has it (then it is the common base of the next run), record, exit 1
+	bk_list "$dst" | grep -qxF "$new" || zfs destroy "$src@$new" > /dev/null 2>&1
+	result fail "$new" 0 $(($(date +%s) - t0)) "$1"
+	exit 1
+}
+zfs snapshot "$src@$new" || fail snapshot
+rc=$TW_RUN/toweros/vm-backup.send
+rm -f "$rc"
+# incremental from base when there is one, else a full stream
+{ zfs send -w ${base:+-i "@$base"} "$src@$new"; echo $? > "$rc"; } | zfs recv -u -o readonly=on -o "$quiet" "$dst"
+rrc=$?
+src_rc=$(cat "$rc" 2> /dev/null)
+rm -f "$rc"
+# recv first: one that stops early (DST diverged or full) kills the send with SIGPIPE, a send rc that is not the cause
+[ "$rrc" = 0 ] || fail "recv rc $rrc (send rc ${src_rc:-?})"
+[ "$src_rc" = 0 ] || fail "send rc ${src_rc:-?}"
+
+prune() { # prune DATASET KEEP: destroy its oldest bk- snapshots beyond KEEP
+	_l=$(bk_list "$1")
+	_n=$(printf '%s\n' "$_l" | grep -c .)
+	[ "$_n" -gt "$2" ] || return 0
+	printf '%s\n' "$_l" | head -n $((_n - $2)) | while read -r _s; do
+		zfs destroy "$1@$_s" || echo "tower-vm-backup: cannot destroy $1@$_s" >&2
+	done
+}
+prune "$src" "$TW_BK_KEEP_SRC"
+prune "$dst" "$TW_BK_KEEP_DST"
+w=$(zfs get -Hp -o value written "$dst@$new" 2> /dev/null)
+result ok "$new" "${w:-?}" $(($(date +%s) - t0))

@@ -1,0 +1,9 @@
+#!/bin/sh
+# /usr/libexec/toweros/serial-getty: the inittab's ttyS0 respawn entry (design §3.5). A getty on ttyS0 only when the
+# kernel console is there (a harness's console=ttyS0,…, added outside the entries: the boot test's SMBIOS
+# kernel-cmdline-extra); otherwise sleep, so init does not respawn a getty on a port nobody is attached to in a tight
+# loop.
+case " $(cat "${TW_PROC:-/proc}/cmdline" 2> /dev/null) " in
+*" console=ttyS0"*) exec getty -L 115200 ttyS0 vt100 ;;
+*) exec sleep 2147483647 ;;
+esac

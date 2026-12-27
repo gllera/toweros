@@ -1,0 +1,194 @@
+#!/bin/sh
+# tower-init [--dry-run | --yes] --nvme 'VDEV…' [--hdd 'VDEV…']: a fresh machine's pools and datasets (R170), the
+# layout every towerOS boot expects. Run once, as root, from the first boot of a stick on blank disks (zfs-import
+# fails without nvme, but sshd and the seed's console login come up), then reboot: zfs-import imports nvme,
+# tower-state mounts the state datasets, import-hdd imports hdd.
+#   nvme (required: zfs-import, bless L1): zpool create -o ashift=12 -o cachefile=none -O mountpoint=/mnt/nvme
+#     -O compression=off nvme VDEV…; nvme/vms (canmount=off), the VMs' parent; nvme/sys (mountpoint=legacy) and the
+#     state datasets under it, which inherit it: every one the image's /usr/share/toweros/state-mounts lists, in its
+#     order (the base's qemu, libvirt and log, and each enabled module's [dataset], samba's), which tower-state
+#     mounts; then nfs with nfs=1 in /etc/toweros-features, which the nfs script mounts itself
+#   hdd (optional: import-hdd): zpool create -o ashift=12 -o cachefile=none -O mountpoint=/mnt/hdd -O compression=off
+#     hdd VDEV…; hdd/backups (acltype=posix xattr=sa dnodesize=auto atime=off compression=lz4 recordsize=1M) and
+#     hdd/backups/toweros, tower-update's source. Without hdd there is no update source, no Samba (its guard
+#     refuses) and no place for VM replicas.
+# VDEV… is zpool's vdev spec as one argument: devices under /dev (/dev/disk/by-id/ paths survive a reordering) and
+# the words mirror, raidz, raidz1, raidz2, raidz3, spare, log, cache, special. For example:
+#   tower-init --dry-run --nvme 'raidz1 /dev/disk/by-id/nvme-A /dev/disk/by-id/nvme-B /dev/disk/by-id/nvme-C' \
+#     --hdd 'mirror /dev/disk/by-id/ata-X /dev/disk/by-id/ata-Y'
+# The pools get the running OpenZFS's features (no compatibility= cap): no older ZFS needs to import them.
+# Every check runs before the first write, and --dry-run runs them all, prints the commands and writes nothing:
+# root; towerOS (/etc/toweros-manifest); a readable state-mounts listing at least one dataset, each nvme/sys/NAME
+# (site.sh's sc_name_ok rule for a module's [dataset]; a dataset listed twice is made once); no pool named nvme or
+# hdd imported or importable (an existing pool is imported, never made again); every device a block device, named
+# once, not on the boot stick's disk, its disk mounted or swapped on nowhere, held by nothing (no md or dm on it)
+# and blank: util-linux `blkid -p` finds no partition table, file system or old pool label on it, and its first and
+# last 8 MiB, where blkid looks, read whole (its exit says "nothing found" of a disk it cannot read too); tower-init
+# never wipes a disk (`wipefs -a` is the operator's); and `zpool create -n` accepts each spec. Without --dry-run, --yes
+# is required.
+# Exit: 0 done, or the dry run passed; 2 refused, nothing written (usage included); 1 failed after writing (the
+# pools as they are are printed: `zpool destroy` what it made and run it again).
+# Environment: the lib.sh roots (TW_DEV, TW_ETC, TW_PROC, TW_SYS, TW_STICK); TW_SHARE [/usr/share/toweros] (its
+# state-mounts); TW_LIB [/usr/lib/toweros/lib.sh] (site.sh is read from its dir); TI_UID [id -u].
+TW_LIB=${TW_LIB:-/usr/lib/toweros/lib.sh}
+# shellcheck source=SCRIPTDIR/../../lib/toweros/lib.sh
+. "$TW_LIB"
+# shellcheck source=SCRIPTDIR/../../lib/toweros/site.sh
+. "${TW_LIB%/*}/site.sh"
+: "${TW_SHARE:=/usr/share/toweros}"
+TW_TAG=init
+
+say() { printf 'tower-init: %s\n' "$*"; }
+refuse() {
+	printf 'tower-init: %s\n' "$*" >&2
+	exit 2
+}
+usage() { refuse "usage: tower-init [--dry-run | --yes] --nvme 'VDEV…' [--hdd 'VDEV…']"; }
+
+dry= yes= nvme= hdd=
+while [ $# -gt 0 ]; do
+	case $1 in
+	--dry-run) dry=1; shift ;;
+	--yes) yes=1; shift ;;
+	--nvme) [ $# -ge 2 ] && [ -n "$2" ] || usage; nvme=$2; shift 2 ;;
+	--hdd) [ $# -ge 2 ] && [ -n "$2" ] || usage; hdd=$2; shift 2 ;;
+	*) usage ;;
+	esac
+done
+[ -n "$nvme" ] || usage
+[ -z "$dry" ] || [ -z "$yes" ] || usage
+[ -n "$dry" ] || [ -n "$yes" ] || refuse "nothing done: check with --dry-run, then run again with --yes"
+
+# ---------------------------------------------------------------- checks (no writes)
+[ "${TI_UID:-$(id -u)}" = 0 ] || refuse "run as root"
+[ -f "$TW_ETC/toweros-manifest" ] || refuse "no $TW_ETC/toweros-manifest: this is not a towerOS boot"
+for c in zpool zfs blkid; do command -v "$c" > /dev/null 2>&1 || refuse "no $c on PATH"; done
+
+# the state datasets: state-mounts' (DATASET MOUNTPOINT lines, tower-state's reading), by their name under nvme/sys,
+# then nfs's (in no state-mounts: the nfs script mounts its own)
+sm=$TW_SHARE/state-mounts
+if [ ! -f "$sm" ] || [ ! -r "$sm" ]; then refuse "no $sm: the image names no state dataset"; fi
+state=
+while read -r ds _; do
+	case $ds in '' | \#*) continue ;; esac
+	sc_name_ok dataset "$ds" || refuse "$sm: '$ds' is not a dataset under nvme/sys"
+	case " $state " in *" ${ds#nvme/sys/} "*) continue ;; esac
+	state="${state:+$state }${ds#nvme/sys/}"
+done < "$sm"
+[ -n "$state" ] || refuse "$sm lists no state dataset"
+if grep -qx nfs=1 "$TW_ETC/toweros-features" 2> /dev/null; then
+	case " $state " in *" nfs "*) ;; *) state="$state nfs" ;; esac
+fi
+
+pools=$(zpool list -H -o name 2> /dev/null)
+importable=$(zpool import -d "$TW_DEV/disk/by-id" 2> /dev/null | sed -n 's/^[[:space:]]*pool:[[:space:]]*//p')
+for p in nvme hdd; do
+	printf '%s\n' "$pools" | grep -qx "$p" && refuse "pool $p is imported: it exists, and tower-init makes pools only once"
+	printf '%s\n' "$importable" | grep -qx "$p" &&
+		refuse "a pool named $p is on this machine's disks: import it (reboot, or zpool import -N $p), never make it again"
+done
+
+# disk_of NAME: the whole disk a kernel block device name belongs to (itself when it is one)
+disk_of() {
+	if [ -e "$TW_SYS/class/block/$1/partition" ]; then
+		_d=$(readlink -f "$TW_SYS/class/block/$1/..") && echo "${_d##*/}"
+	else
+		echo "$1"
+	fi
+}
+# the disk the stick is mounted from, and every disk a mount or a swap uses
+stick=$(awk -v s="$TW_STICK" '$2 == s { print $1; exit }' "$TW_PROC/mounts" 2> /dev/null)
+[ -n "$stick" ] || refuse "the boot stick is not mounted on $TW_STICK"
+stick=$(readlink -f "$stick")
+stick_disk=$(disk_of "${stick##*/}")
+busy=$( {
+	awk -v d="$TW_DEV/" 'index($1, d) == 1 { print $1 }' "$TW_PROC/mounts"
+	awk -v d="$TW_DEV/" 'NR > 1 && index($1, d) == 1 { print $1 }' "$TW_PROC/swaps"
+} 2> /dev/null | while read -r m; do m=$(readlink -f "$m") && disk_of "${m##*/}"; done | sort -u)
+
+# reads_whole DEV NAME: DEV's first and last 8 MiB (at least; all of a smaller one) read, by the bytes that come: dd
+# exits 0 when the error falls in the last block it was to read, and the pipe hides its exit anyway
+reads_whole() {
+	_s=$(cat "$TW_SYS/class/block/$2/size" 2> /dev/null) # in 512-byte sectors
+	case $_s in '' | *[!0-9]* | 0) return 1 ;; esac
+	for _at in 0 $((_s / 2048 > 8 ? _s / 2048 - 8 : 0)); do # in MiB
+		_n=$((_s * 512 - _at * 1048576))
+		[ "$_n" -le 9437184 ] || _n=9437184
+		[ "$(dd if="$1" bs=1M skip="$_at" count=9 2> /dev/null | wc -c)" = "$_n" ] || return 1
+	done
+}
+
+seen=
+# check_spec POOL SPEC: the words are vdev keywords or blank, unused block devices named once
+check_spec() {
+	ndev=0
+	for w in $2; do
+		case $w in
+		mirror | raidz | raidz1 | raidz2 | raidz3 | spare | log | cache | special) continue ;;
+		"$TW_DEV"/*) ;;
+		*) refuse "--$1: '$w' is neither a vdev word nor a $TW_DEV/ path" ;;
+		esac
+		[ -b "$w" ] || refuse "--$1: $w is not a block device"
+		r=$(readlink -f "$w") || refuse "--$1: cannot resolve $w"
+		case " $seen " in *" $r "*) refuse "--$1: $w ($r) is named twice" ;; esac
+		seen="$seen $r"
+		n=${r##*/}
+		d=$(disk_of "$n")
+		[ "$d" != "$stick_disk" ] || refuse "--$1: $w ($r) is on the boot stick's disk"
+		printf '%s\n' "$busy" | grep -qx "$d" && refuse "--$1: $w ($r): its disk $d is mounted or swapped on"
+		[ -z "$(ls -A "$TW_SYS/class/block/$n/holders" 2> /dev/null)" ] || refuse "--$1: $w ($r) is held (md or dm on it)"
+		blkid -p "$w" > /dev/null 2>&1
+		[ $? = 2 ] || refuse "--$1: $w ($r) is not blank (blkid -p finds a signature, or fails): tower-init never wipes a disk; wipefs -a it yourself if it is yours to lose"
+		reads_whole "$w" "$n" || refuse "--$1: $w ($r) does not read whole in its first and last 8 MiB, where a signature would be (dmesg says why): it may hold data that blkid cannot see; use another disk"
+		ndev=$((ndev + 1))
+	done
+	[ "$ndev" -ge 1 ] || refuse "--$1: no device"
+}
+check_spec nvme "$nvme"
+[ -z "$hdd" ] || check_spec hdd "$hdd"
+
+NVME_CREATE="-o ashift=12 -o cachefile=none -O mountpoint=/mnt/nvme -O compression=off nvme"
+HDD_CREATE="-o ashift=12 -o cachefile=none -O mountpoint=/mnt/hdd -O compression=off hdd"
+# create_n POOL ARGS SPEC: zpool create -n accepts it (it writes nothing)
+create_n() {
+	# shellcheck disable=SC2086 # ARGS and SPEC are word lists
+	_e=$(zpool create -n $2 $3 2>&1 > /dev/null) || refuse "zpool create -n refuses --$1 '$3': $(printf '%s' "$_e" | head -n 3 | tr '\n' ' ')"
+}
+create_n nvme "$NVME_CREATE" "$nvme"
+[ -z "$hdd" ] || create_n hdd "$HDD_CREATE" "$hdd"
+
+# ---------------------------------------------------------------- the plan, then the writes
+plan() {
+	echo "zpool create $NVME_CREATE $nvme"
+	echo "zfs create -o canmount=off nvme/vms"
+	echo "zfs create -o mountpoint=legacy nvme/sys"
+	for x in $state; do echo "zfs create nvme/sys/$x"; done
+	if [ -n "$hdd" ]; then
+		echo "zpool create $HDD_CREATE $hdd"
+		echo "zfs create -o acltype=posix -o xattr=sa -o dnodesize=auto -o atime=off -o compression=lz4 -o recordsize=1M hdd/backups"
+		echo "zfs create hdd/backups/toweros"
+	fi
+}
+if [ -n "$dry" ]; then
+	say "checks passed; --yes would run:"
+	plan | sed 's/^/  /'
+	[ -n "$hdd" ] || say "no --hdd: no tower-update source, no Samba, no VM replicas until an hdd pool exists"
+	exit 0
+fi
+
+failed() {
+	printf 'tower-init: FAILED: %s\n' "$*" >&2
+	tw_log "$TW_TAG" "failed: $*"
+	echo "tower-init: what exists now (zpool destroy what tower-init made, then run it again):" >&2
+	zpool list -H -o name,health 2> /dev/null | sed 's/^/  /' >&2
+	zfs list -H -o name,mountpoint 2> /dev/null | sed 's/^/  /' >&2
+	exit 1
+}
+plan | while IFS= read -r cmd; do
+	say "$cmd"
+	# shellcheck disable=SC2086 # each plan line is a command and its words
+	$cmd || exit 1
+done || failed "the last command above"
+tw_log "$TW_TAG" "made nvme ($nvme)${hdd:+ and hdd ($hdd)}; state datasets: $state"
+say "done: reboot, and every boot imports nvme and mounts its state datasets${hdd:+ (and imports hdd)}"
+exit 0

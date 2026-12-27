@@ -1,0 +1,7 @@
+# towerOS (design §3.15): loaded by OpenRC's modules service. ipv6 is built in.
+tun
+vhost_net
+button
+evdev
+# A PC's power button is usually ACPI's fixed button (LNXPWRBN); from 6.18.57 button binds only PNP0C0C/PNP0C0E (R152)
+tiny_power_button

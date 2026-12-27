@@ -1,0 +1,426 @@
+#!/bin/sh
+# /usr/libexec/toweros/early: toweros-early (design §3.2; R7–R14, R25). Run by /etc/init.d/toweros-early,
+# first real service of sysinit (after devfs sysfs watchdog, before udev cgroups). busybox ash.
+#
+# efivarfs → the previous boot's records → trial detection → vfio-pci first → bootstrap modules → the stick (by
+# LoaderDevicePartUUID) → pins → seed → the running generation's base's modloop. The records are NV efivars the
+# previous boot wrote (TowerOSHardReboot, TowerOSBlessVerdict, TowerOSCleanStop), read and deleted at every boot into
+# /run/toweros/last-reboot and kmsg (R190). Every failure goes to early_fail, which writes the reason to
+# /run/toweros/early first and then shells (toweros.shell), stops (maintenance boot), or hard-reboots, its own steps
+# under a sysrq guard a stop stands down. A failure before the stick is read of a trial, one sd-boot says it counts or
+# the one gen_install marked (TowerOSNewTrial), counts in the NV efivar TowerOSEarlyFails (lib.sh's tw_early_count,
+# shared with the backstop's early guard), bounded by TW_EARLY_FAILS; so does each boot of an unrenamed trial once the
+# stick is read, whether it fails later or not (step 9b, R201). An ok run deletes the count, but an unrenamed trial's
+# (bless does when it blesses that trial).
+# rc 0 = ok; rc 1 = failed (the boot continues only after a shell or a stop).
+#
+# Test hooks: every TW_* root of lib.sh, plus TW_SHARE (/usr/share/toweros); commands through PATH.
+
+. "${TW_LIB:-/usr/lib/toweros/lib.sh}"
+TW_TAG=early
+: "${TW_SHARE:=/usr/share/toweros}"
+
+R=$TW_RUN/toweros
+EFI_OK=0     # efivarfs is mounted
+TRIAL=       # '' | counted | unrenamed
+STICK_OK=0   # the stick is mounted
+STICK_TRIES=60
+
+say() { printf 'toweros-early: %s\n' "$*" >&2; }
+
+# mounted DIR FSTYPE: DIR is a mount point of FSTYPE in $TW_PROC/mounts
+mounted() { awk -v d="$1" -v t="$2" '$2 == d && $3 == t { f = 1 } END { exit !f }' "$TW_PROC/mounts" 2> /dev/null; }
+
+# stop REASON-TEXT: the maintenance stop (R10): no reboot; noimport + hold; console login with the seed's hash
+stop() {
+	touch "$TW_RUN/toweros.noimport" "$TW_RUN/toweros.hold"
+	tw_log early "STOP: $*: maintenance boot (noimport + hold), no reboot"
+	say "STOP: $*"
+	say "maintenance boot: no pools are imported, bless and the backstop are held; log in on the console."
+	exit 1
+}
+
+# hard REASON: tw_hard_reboot, then rc 1 should reboot(2) ever return
+hard() {
+	tw_hard_reboot "$@"
+	exit 1
+}
+
+early_fail() {
+	reason=$1
+	tw_log early "failed: $reason"
+	echo "$reason" > "$R/early"
+	say "failed: $reason"
+
+	# 1. toweros.shell (cmdline only): a root shell on the console; physical presence is the authentication
+	# On a trial (counted or unrenamed) the backstop is in phase B with backstop.trial armed: it would hard-reboot under
+	# the operator at start + 720 and burn a try. The operator is in charge now, so hold it (bless refuses anyway).
+	if tw_flag shell; then
+		if [ -e "$R/backstop.trial" ] && ! tw_flag hold; then
+			touch "$TW_RUN/toweros.hold"
+			tw_log early "toweros.shell on a trial: wrote $TW_RUN/toweros.hold (backstop and bless held)"
+			say "trial boot: /run/toweros.hold written, so the backstop will not reboot and bless will not run;" \
+				"reboot by hand to retry (burns a try)"
+		fi
+		tw_log early "toweros.shell: root shell on tty1"
+		say "toweros.shell: root shell on tty1; sysinit continues when it exits"
+		# shellcheck disable=SC2094 # the console is both ends
+		setsid -c sh -l < "$TW_DEV/tty1" > "$TW_DEV/tty1" 2>&1
+		exit 1
+	fi
+	# from here every way out is a stop or tw_hard_reboot, after efivar and stick reads (Selected, LoaderEntries, the
+	# newest blessed entry) and maybe a OneShot write, which $R/early has taken from the backstop's early guard: a sysrq
+	# guard bounds them, as tw_hard_reboot's does its own steps (R11), and a stop (its noimport) stands it down
+	tw_sysrq_guard "$TW_RUN/toweros.noimport"
+	# 2. a physical problem needs a human: rebooting would burn tries for nothing (R9)
+	[ "$reason" = stick-ambiguous ] &&
+		stop "two sticks carry this boot's partition GUID: remove one"
+
+	sel='' first=''
+	if [ "$EFI_OK" = 1 ]; then
+		# 3. a counted trial: the reboot burns a try, if sd-boot's rename reached the stick, which only the stick can say
+		# (step 7). Before it is read each failure counts here too, by the id of sd-boot's file: one whose rename is
+		# lost at every boot would else boot for ever (R201). At TW_EARLY_FAILS in a row the next entry of LoaderEntries
+		# boots once, the one sd-boot itself takes next on a trial whose tries it did count out; with none, or a OneShot
+		# that cannot be written, the reboot all the same (never a stop: sd-boot may well be counting).
+		if [ "$TRIAL" = counted ]; then
+			why="early failure on trial $(cat "$R/trial" 2> /dev/null): $reason"
+			if [ "$STICK_OK" != 1 ] && [ -n "$tid" ]; then
+				nf=$(tw_early_count "$tid")
+				if [ "$nf" -ge "$TW_EARLY_FAILS" ] && nx=$(entry_after "$tid") && [ -n "$nx" ] &&
+					efivar_set LoaderEntryOneShot "$nx.conf"; then
+					why="$why, $nf in a row before the stick was read: OneShot $nx"
+				fi
+			fi
+			hard "$why"
+		fi
+		sel=$(efivar_get LoaderEntrySelected 2> /dev/null)
+		sel=${sel%.conf}
+		first=$(first_entry 2> /dev/null)
+	fi
+	# 4. not sd-boot's default choice (a OneShot fallback, a pin, a menu pick): stop, decided without the stick
+	# (R10). Without LoaderEntries (no sd-boot), Selected (or the manifest id) vs the newest blessed on the stick.
+	if [ -n "$sel" ] && [ -n "$first" ]; then
+		[ "$sel" != "$first" ] &&
+			stop "$reason, and this boot ($sel) was not the default ($first): it is a fallback or a menu pick"
+	elif [ -z "$first" ] && [ "$STICK_OK" = 1 ]; then
+		s=${sel:-$(booted_id)}
+		nb=$(newest_blessed)
+		[ -n "$s" ] && [ -n "$nb" ] && [ "$s" != "$nb" ] &&
+			stop "$reason, and this boot ($s) is not the newest blessed entry ($nb)"
+	fi
+	# 5. nothing to read a fallback from: retry; the trial gen_install marked (TowerOSNewTrial), when selected,
+	# TW_EARLY_FAILS times in a row at most (R184). Without the stick it is not yet known for an unrenamed trial (step
+	# 7), and sd-boot counts nothing on one: a plain retry would boot it forever. At the bound the next entry of
+	# LoaderEntries boots once; with none, or a OneShot that cannot be written (the reboot would boot the trial again,
+	# the count at its bound, and retry that write at every boot), stop. The count's efivar I/O is under the guard
+	# armed after step 1.
+	if [ "$STICK_OK" != 1 ] || [ "$EFI_OK" != 1 ]; then
+		if [ -n "$sel" ] && [ "$(tw_new_trial)" = "$sel" ]; then
+			nf=$(tw_early_count "$sel")
+			if [ "$nf" -ge "$TW_EARLY_FAILS" ]; then
+				nx=$(entry_after "$sel")
+				[ -n "$nx" ] || stop "$reason on $sel, $nf early failures in a row before the stick was read," \
+					"and LoaderEntries names no other entry to boot once"
+				efivar_set LoaderEntryOneShot "$nx.conf" ||
+					stop "$reason on $sel, $nf early failures in a row before the stick was read," \
+						"and LoaderEntryOneShot=$nx.conf could not be written"
+				hard "early failure ($reason) on $sel, $nf in a row before the stick was read: OneShot $nx"
+			fi
+		fi
+		hard "early failure ($reason) with no stick or no efivars: retrying"
+	fi
+
+	sel=${sel:-$(booted_id)}
+	other=$(newest_blessed "$sel")
+	# 6. trial-unrenamed: a plain reboot would boot the uncounted entry again; 7. a blessed default boot: either way
+	# the previous version boots once
+	on=$sel
+	if [ "$TRIAL" = unrenamed ]; then
+		[ -n "$other" ] || stop "$reason on unrenamed trial $(cat "$R/trial" 2> /dev/null) with no blessed entry to fall back to"
+		on="unrenamed trial"
+	fi
+	if [ -n "$other" ]; then
+		efivar_set LoaderEntryOneShot "$other.conf" || tw_log early "could not write LoaderEntryOneShot=$other.conf"
+		hard "early failure ($reason) on $on: OneShot $other"
+	fi
+	hard "early failure ($reason) on $sel: no other blessed entry, retrying"
+}
+
+# ---------------------------------------------------------------- once per boot
+# OpenRC starts a failed sysinit service again at each later runlevel (boot, default; measured: three runs,
+# the reruns overwrote the first failure's reason). /run is fresh every boot, so a result there means this boot
+# already decided: report it, touch nothing (no second backstop, shell, stop or reboot).
+if [ -s "$R/early" ]; then
+	r=$(cat "$R/early")
+	say "already ran this boot: $r"
+	[ "$r" = ok ]
+	exit
+fi
+
+# ---------------------------------------------------------------- 0. the backstop
+mkdir -p "$R"
+if ! tw_flag hold; then
+	setsid /usr/libexec/toweros/backstop < /dev/null > /dev/null 2>&1 &
+fi
+
+# ---------------------------------------------------------------- 1. efivarfs
+if mounted "$TW_EFIVARS" efivarfs; then
+	EFI_OK=1
+elif modprobe efivarfs && mkdir -p "$TW_EFIVARS" && mount -t efivarfs -o nodev,noexec,nosuid efivarfs "$TW_EFIVARS"; then
+	EFI_OK=1
+else
+	early_fail efivarfs
+fi
+
+# ---------------------------------------------------------------- 1b. the previous boot's records (R190)
+# NV efivars under towerOS's GUID the previous boot left: tw_hard_reboot's reason (TowerOSHardReboot, R129), bless's
+# verdict on a trial it marked bad with L1 or L2 failing (TowerOSBlessVerdict) and a maintenance boot's clean stop
+# (TowerOSCleanStop, tower-state's). Read and deleted here, at every boot (hold and noimport too: this program always
+# runs, the state may never mount), so that each is said of the boot that wrote it: into /run/toweros/last-reboot as
+# boots' fields, `hard-reboot=… bless=… maintenance-stop=…` (each a tw_token), which tower-state appends to
+# /var/log/toweros/boots when it mounts the state, and into kmsg; with no state mounted they last only this boot. Only a
+# record deleted is the previous boot's: one whose delete fails would be read again at every boot, maybe an older
+# boot's, and a clean stop's would make every later unclean shutdown clean; it is said in kmsg with its value, never
+# recorded. One that reads empty is deleted and said.
+lr=
+for v in TowerOSHardReboot:hard-reboot TowerOSBlessVerdict:bless TowerOSCleanStop:maintenance-stop; do
+	val=$(efivar_get "${v%%:*}" "$TW_GUID_TW" 2> /dev/null) || continue
+	[ -z "$val" ] || val=$(tw_token 200 "$val")
+	if ! efivar_del "${v%%:*}" "$TW_GUID_TW"; then
+		tw_log early "could not delete ${v%%:*} (${val:-present, unreadable}): not recorded, maybe an older" \
+			"boot's; the next boot reads it again"
+	elif [ -z "$val" ]; then
+		tw_log early "${v%%:*} present, unreadable: deleted"
+	else
+		lr="$lr ${v#*:}=$val"
+	fi
+done
+if [ -n "$lr" ]; then
+	echo "${lr# }" > "$R/last-reboot"
+	tw_log early "the previous boot:$lr"
+fi
+
+# ---------------------------------------------------------------- 2. trial (before the stick wait)
+if f=$(countpath_file); then
+	TRIAL=counted
+	echo "$f" > "$R/trial"
+	tw_flag hold || : > "$R/backstop.trial"
+	tw_log early "trial boot of $f"
+	# 2b. pins on this trial (R14, before anything can fail): a counted trial is never blessed, so a pin naming it is
+	# judged without the stick. Left until step 9, a trial that fails or hangs before the stick mount would keep its
+	# pin, and sd-boot's Default lookup (check_assessment=false, E29) would boot it again at +0-N forever.
+	tid=
+	entry_parse "$f" && tid=$E_ID
+	sid=$(efivar_get LoaderEntrySelected 2> /dev/null)
+	sid=${sid%.conf}
+	for v in LoaderEntryDefault LoaderEntryPreferred; do
+		val=$(efivar_get "$v" 2> /dev/null) || continue
+		pid=${val%.conf}
+		entry_parse "$val" && pid=$E_ID
+		[ -n "$pid" ] && { [ "$pid" = "$tid" ] || [ "$pid" = "$sid" ]; } || continue
+		if efivar_del "$v"; then
+			tw_log early "deleted $v=$val: it pins this trial (R14)"
+		else
+			tw_log early "could not delete $v=$val"
+		fi
+	done
+fi
+
+# ---------------------------------------------------------------- 3, 4. modules
+{ modprobe vfio-pci && modprobe vfio_iommu_type1; } || early_fail vfio
+[ -r "$TW_SHARE/bootstrap-modules" ] || { tw_log early "no $TW_SHARE/bootstrap-modules"; early_fail modules; }
+mods=$(sed 's/#.*//' "$TW_SHARE/bootstrap-modules" | tr -s ' \t' '\n' | grep . |
+	grep -vx 'vfio[-_]pci' | grep -vx 'vfio_iommu_type1')
+if [ -n "$mods" ]; then
+	# shellcheck disable=SC2086
+	modprobe -a $mods || early_fail modules
+fi
+# efi_pstore (Alpine: pstore_disable=Y) is enabled here, after its load, and by no modprobe.d line (R206). Up to linux
+# 6.18.68 its parameter is written: there a load-time pstore_disable=0 registers the backend from the parameter callback
+# and again from module_init, and the failed second register frees the live backend's buffer, so panics write nothing.
+# From 6.18.69 the parameter is read-only, root's write refused too, and read at the load alone, which registers once:
+# the module is unloaded (rmmod waits for no user of it) and loaded with it. The proof is the backend pstore names: a
+# load registers none, with rc 0, on firmware that takes no write of its variables, or where pstore has a backend already
+# (it takes one alone): the kernel's own erst, on firmware with ACPI ERST, which then keeps the panics. Crash evidence is
+# not boot-critical: a failure is logged, not fatal.
+p=$TW_SYS/module/efi_pstore/parameters/pstore_disable
+if [ ! -e "$p" ]; then
+	tw_log early "efi_pstore: no pstore_disable parameter (module not loaded): panics leave no record"
+else
+	TW_ERR=
+	{ printf 'N\n' > "$p"; } 2> /dev/null ||
+		{ tw_try rmmod efi_pstore && tw_try modprobe efi_pstore pstore_disable=0; }
+	backend=$(cat "$TW_SYS/module/pstore/parameters/backend" 2> /dev/null)
+	case $backend in
+	efi_pstore) tw_log early "efi_pstore enabled (pstore_disable=N)" ;;
+	'' | '(null)') tw_log early "efi_pstore: no backend registered: panics leave no record${TW_ERR:+ ($TW_ERR)}" ;;
+	*) tw_log early "efi_pstore not used: pstore has the $backend backend: panics are recorded there" ;;
+	esac
+fi
+
+# ---------------------------------------------------------------- 5, 6. the stick
+i=1
+while :; do
+	dev=$(stick_find)
+	src=$?
+	[ "$src" = 0 ] && break
+	if [ "$src" = 2 ]; then
+		tw_log early "several partitions match: $(printf '%s ' $dev)"
+		early_fail stick-ambiguous
+	fi
+	if [ "$i" -ge "$STICK_TRIES" ]; then
+		# the bootstrap modules reach a stick on any USB host controller, and nothing else
+		usb="no stick after $i lookups: it must be on USB (a USB port; in a VM a USB disk, never SATA, NVMe or virtio)"
+		tw_log early "$usb"
+		say "$usb"
+		early_fail stick
+	fi
+	sleep 1
+	i=$((i + 1))
+done
+tw_log early "stick $dev (after $i lookups)"
+mkdir -p "$TW_STICK"
+mount -t vfat -o ro,nodev,nosuid,noexec,uid=0,gid=0,fmask=0177,dmask=0077 "$dev" "$TW_STICK" || early_fail stick-mount
+STICK_OK=1
+
+id=$(booted_id)
+
+# ---------------------------------------------------------------- 7. unrenamed trial (E29)
+# the id's one entry has a counter that sd-boot did not count down: its rename failed (no LoaderBootCountPath), or it
+# said it renamed the entry to a file the stick does not hold (the rename never reached the medium: a stick that drops
+# its writes), and every boot would find that same counter again (R201). With no entry of the id there, a counter-less
+# one, or several (a twin, a cut rename's two names), a counted trial stays one: bless's R18 leaves it to the backstop
+if [ -n "$id" ] && { [ -z "$TRIAL" ] || { [ "$tid" = "$id" ] && [ ! -e "$TW_STICK/loader/entries/$f" ]; }; }; then
+	files=$(entry_files "$id")
+	if [ "$(printf '%s\n' "$files" | grep -c .)" = 1 ] && entry_parse "$files" && [ -n "$E_LEFT" ] &&
+		[ ! -e "$TW_STICK/loader/entries/$id.conf" ]; then
+		why='sd-boot set no LoaderBootCountPath (rename failed)'
+		[ -z "$TRIAL" ] || why="sd-boot's rename to $f never reached the stick"
+		TRIAL=unrenamed
+		echo "$files" > "$R/trial"
+		# bless and the backstop read this: sd-boot counts nothing on this boot, so they do (R128)
+		: > "$R/trial.unrenamed"
+		tw_flag hold || : > "$R/backstop.trial"
+		tw_log early "unrenamed trial: $files has a counter but $why; treated as a trial"
+	fi
+fi
+
+# ---------------------------------------------------------------- 8. disarm
+if [ -n "$TRIAL" ] && [ -z "$(newest_blessed "$id")" ]; then
+	: > "$R/backstop.disarm"
+	tw_log early "no other blessed entry on the stick: backstop disarmed"
+fi
+
+# ---------------------------------------------------------------- 9. pins (R14)
+for v in LoaderEntryDefault LoaderEntryPreferred; do
+	val=$(efivar_get "$v" 2> /dev/null) || continue
+	pid=${val%.conf}
+	if entry_parse "$pid.conf" && [ "$E_ID" = "$pid" ] && [ -z "$E_LEFT" ] && [ -f "$TW_STICK/loader/entries/$pid.conf" ]; then
+		continue
+	fi
+	if efivar_del "$v"; then
+		tw_log early "deleted $v=$val: not a blessed entry on the stick (R14)"
+	else
+		tw_log early "could not delete $v=$val"
+	fi
+done
+
+# ---------------------------------------------------------------- 9b. an unrenamed trial's boots (R201)
+# Nothing on the stick counts them, and what falls back from one, bless's verdict or the backstop's fire, comes minutes
+# after this program's ok: a trial that panicked or was reset before that booted again, for ever. So each boot counts
+# here, in the efivar that counts the early failures before the stick (tw_early_count, by id: a boot counts there or
+# here, once), and step 12 leaves the count. After TW_EARLY_FAILS boots in a row that no verdict ended, the tries a
+# counted trial gets, the next one falls back at once: the newest other blessed entry boots once, and the count starts
+# again (should that entry not come up, the trial has its tries again). With no other entry, with a OneShot that cannot
+# be written (the reboot would come back here), or under a hold (the operator's: no judge acts), it boots on. A hang in
+# these efivar calls ends in the backstop's early guard, whose fire on an unrenamed trial (step 7's marker) counts
+# nothing.
+if [ "$TRIAL" = unrenamed ]; then
+	was=$(efivar_get TowerOSEarlyFails "$TW_GUID_TW" 2> /dev/null)
+	nf=$(tw_early_count "$id")
+	if [ "$was" != "$TW_EARLY_FAILS.$id" ]; then
+		tw_log early "unrenamed trial $id: boot $nf of $TW_EARLY_FAILS without a verdict (sd-boot counts none of them)"
+	else
+		why="unrenamed trial $id: $nf boots in a row without a verdict"
+		other=$(newest_blessed "$id")
+		if tw_flag hold; then
+			tw_log early "$why, but hold is set: it boots again"
+		elif [ -z "$other" ]; then
+			tw_log early "$why, and no other blessed entry to boot once: it boots again"
+		elif ! efivar_set LoaderEntryOneShot "$other.conf"; then
+			tw_log early "$why, and LoaderEntryOneShot=$other.conf could not be written: it boots again"
+		else
+			efivar_del TowerOSEarlyFails "$TW_GUID_TW" || tw_log early "could not delete TowerOSEarlyFails"
+			echo unrenamed-trial > "$R/early"
+			say "$why: booting $other once"
+			hard "$why: OneShot $other"
+		fi
+	fi
+fi
+
+# ---------------------------------------------------------------- 10. seed (never fatal, R13)
+seed=$TW_STICK/seed
+if [ ! -d "$seed" ]; then
+	tw_log early "no seed on the stick: sshd generates host keys, root stays locked"
+else
+	mkdir -p "$TW_ETC/ssh"
+	for k in rsa ecdsa ed25519; do
+		n=ssh_host_${k}_key
+		if [ ! -f "$seed/$n" ]; then
+			tw_log early "seed: $n missing"
+			continue
+		fi
+		if [ "$(head -c 10 "$seed/$n")" != '-----BEGIN' ]; then
+			tw_log early "seed: $n is not a private key; skipped"
+			continue
+		fi
+		if (umask 077 && cat "$seed/$n" > "$TW_ETC/ssh/$n.tmp") && chmod 600 "$TW_ETC/ssh/$n.tmp" &&
+			mv -f "$TW_ETC/ssh/$n.tmp" "$TW_ETC/ssh/$n"; then
+			if [ -f "$seed/$n.pub" ] && cat "$seed/$n.pub" > "$TW_ETC/ssh/$n.pub.tmp" &&
+				chmod 644 "$TW_ETC/ssh/$n.pub.tmp" && mv -f "$TW_ETC/ssh/$n.pub.tmp" "$TW_ETC/ssh/$n.pub"; then
+				:
+			else
+				rm -f "$TW_ETC/ssh/$n.pub.tmp" "$TW_ETC/ssh/$n.pub"
+				tw_log early "seed: $n.pub missing or not installed"
+			fi
+		else
+			rm -f "$TW_ETC/ssh/$n.tmp"
+			tw_log early "seed: $n could not be installed"
+		fi
+	done
+	h=$seed/root.hash
+	if [ ! -f "$h" ]; then
+		tw_log early "seed: root.hash missing: root stays locked"
+	elif [ "$(grep -c '' "$h")" != 1 ] || ! grep -q '^\$[0-9a-z][0-9a-z]*\$[^:]*$' "$h"; then
+		tw_log early "seed: root.hash is not a single crypt hash: root stays locked"
+	elif printf 'root:%s\n' "$(cat "$h")" | chpasswd -e > /dev/null 2>&1; then
+		tw_log early "seed: root console password set"
+	else
+		tw_log early "seed: chpasswd -e failed: root stays locked"
+	fi
+fi
+
+# ---------------------------------------------------------------- 11. modloop (R8)
+[ -n "$id" ] || early_fail modloop-missing
+img=$TW_STICK/toweros/$(gen_base "$id")/modloop.squashfs # a generation runs its base's modloop
+[ -f "$img" ] || early_fail modloop-missing
+want=$(manifest_get TOWEROS_MODLOOP_SHA256)
+got=$(sha256sum < "$img" | cut -d' ' -f1)
+[ -n "$want" ] && [ "$got" = "$want" ] || {
+	tw_log early "$img: sha256 $got, manifest says ${want:-nothing}"
+	early_fail modloop-corrupt
+}
+mkdir -p "$TW_MODLOOP"
+mount -t squashfs -o ro,loop "$img" "$TW_MODLOOP" || early_fail modloop-mount
+kver=$(uname -r)
+[ -n "$kver" ] && [ -f "$TW_MODLOOP/$kver/modules.dep" ] || early_fail modloop-kver
+{ rm -rf "${TW_MODULES:?}/$kver" && ln -s "$TW_MODLOOP/$kver" "$TW_MODULES/$kver"; } || early_fail modloop-link
+
+# ---------------------------------------------------------------- 12. done
+# step 5's count ends (no write when there is none), but an unrenamed trial's, whose boot has no verdict yet (step 9b);
+# before ok, so that the early guard bounds a hung write
+[ "$TRIAL" = unrenamed ] || efivar_del TowerOSEarlyFails "$TW_GUID_TW" || tw_log early "could not delete TowerOSEarlyFails"
+echo ok > "$R/early"
+tw_log early "ok: $id${TRIAL:+ (trial: $TRIAL)}"
+exit 0
