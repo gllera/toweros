@@ -27,7 +27,8 @@
 # options; every failure is counted) -> layer_diff (a layer that changes /lib/modules/ is refused: the bootstrap
 # modules are the base's, which check.sh holds to the modloop) -> the manifest, its in-layer copy (etc/toweros/layer.manifest, which
 # lists every path but itself) and the cpio, written to OUT/.tmp and renamed into OUT at the very end. Same inputs,
-# same bytes.
+# same bytes. Then what the layer takes but the site should know, "layer: NOTE: ..." lines on stderr (layer-checks.sh's
+# layer_hidden, and on a host layer_notes, which the build box's preflight says).
 # Exit 0 done; 2 refused or a check failed (OUT untouched; every line starts "layer: ", "check: " or is the
 # parser's "sysconf: ..." / "system.conf: ..." line); 1 a step failed (a copy, a write; OUT/.tmp removed).
 # Environment (defaults): TW_SCRATCH (${TMPDIR:-/tmp}) where the base copy and all scratch live, removed on every
@@ -262,4 +263,8 @@ cp "$S/manifest" "$OUT/.tmp/layer.manifest" || exit 1
 layer_cpio "$ROOT" "$S/list" "$EPOCH" "$OUT/.tmp/layer.cpio.zst" || exit 1
 chmod 0644 "$OUT/.tmp/layer.manifest" "$OUT/.tmp/layer.cpio.zst"
 mv -f "$OUT/.tmp/layer.manifest" "$OUT/layer.manifest" && mv -f "$OUT/.tmp/layer.cpio.zst" "$OUT/layer.cpio.zst" || exit 1
+# what the site's layer takes but the site should know, on stderr: the records' NOTEs on a host alone, as the build
+# box's preflight has said them
+[ ! -f "$TW_ETC/toweros-manifest" ] || layer_notes "$RECS"
+layer_hidden "$RECS" "$ROOT" "$SITE"
 exit 0

@@ -263,6 +263,14 @@ for n in con é 'a:b' x.; do
 	check "... naming it" grep -qF "site/hosts/$n: " "$T/out"
 	check "... and no image is left" not [ -e "$IMG" ]
 done
+# an image too small for it all lacks site/ too, and that is no name's fault; with no --site there is no name to give
+rm -rf "$T/work/site"; mksite "$T/work/site"
+for s in "--site $T/work/site" ''; do
+	# shellcheck disable=SC2086 # no $s, no argument
+	mk -o "$IMG" --efi "$T/work/efi" -s 1300K $s "$V/$A"
+	check "an image too small (${s%% *}): exit 1" [ "$(rc)" = 1 ]
+	check "... its last line" [ "$(tail -n 1 "$T/out")" = "mkstick: ERROR: mcopy failed: is 1300K too small for it all? Give a larger -s" ]
+done
 
 t gen-manifest-unlisted
 setup

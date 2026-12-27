@@ -8,9 +8,8 @@
 #
 # layer_run_checks RECS ROOT MODLIST SITEDIR   every check of a built layer, in order: layer_checks RECS ROOT, each
 #   module's of MODLIST (mod_resolve's lines; mod_checks), then SITEDIR/checks.sh's as "site" when it exists, then
-#   layer_names SITEDIR. Their lines on stdout; rc the number of those calls that failed (0: all passed). When all
-#   passed, layer_hidden's NOTEs on stderr, and layer_notes' on a host (its etc/toweros-manifest): the build box's
-#   preflight has said those.
+#   layer_names SITEDIR. Their lines on stdout; rc the number of those calls that failed (0: all passed). No NOTE:
+#   layer-build says those once the layer is built, as build/check.sh runs these checks again on the built root.
 #
 # layer_names SITEDIR   no name in the site, which the stick holds in site/, is one its FAT cannot hold: one with a
 #   control character or one of : * ? " < > |, or one that ends in a dot or a blank (each fails with the image's vfat;
@@ -22,8 +21,9 @@
 #   (site_validate) runs it too, before anything is built.
 #
 # layer_hidden RECS ROOT SITEDIR   one "layer: NOTE: …" line on stderr per file of the site's rootfs/, or of an enabled
-#   site module's files/, at or under a mountpoint of ROOT's state-mounts (or /var/lib/nfs with [module nfs], whose init
-#   script mounts it): the layer lays it, and the dataset mounted there hides it at every boot. rc 0.
+#   site module's files/, under a mountpoint of ROOT's state-mounts (or /var/lib/nfs with [module nfs], whose init
+#   script mounts it), naming the deepest: the layer lays it, and the dataset mounted there hides it at every boot. Not
+#   an empty file: a module ships one to have its directory made on the dataset (state-skel). rc 0. layer-build runs it.
 #
 # layer_checks RECS ROOT   RECS is sc_parse's records of the site's system.conf; ROOT the staged (or unpacked) root.
 #   (a) render_own into an empty dir: every file it writes equals ROOT's, byte for byte
@@ -124,7 +124,7 @@
 #   [user root], or no [user root] at all: sshd lets nobody in) prints "layer: NOTE: [user root] has no key: root logs
 #   in on the console only" on stderr; so do a replica's SRC that has another DST too (both are made, but tower-health's
 #   one line a source is the last one's), a DST under its SRC and a replica given twice. rc 0. build.sh's preflight
-#   runs it (site_validate, after layer_refusals pass), and layer_run_checks on a host alone, so a build says it once;
+#   runs it (site_validate, after layer_refusals pass), and layer-build on a host alone, so a build says it once;
 #   layer_checks does not.
 
 _lc_fail() { echo "check: FAIL layer: $*"; _lc_bad=1; }
@@ -139,10 +139,7 @@ layer_run_checks() {
 	done < "$3"
 	[ ! -f "$4/checks.sh" ] || mod_checks "$1" site "$4" "$2" site || _lrc_n=$((_lrc_n + 1))
 	layer_names "$4" || _lrc_n=$((_lrc_n + 1))
-	[ "$_lrc_n" -eq 0 ] || return "$_lrc_n"
-	[ ! -f "${TW_ETC:-/etc}/toweros-manifest" ] || layer_notes "$1"
-	layer_hidden "$1" "$2" "$4"
-	return 0
+	return "$_lrc_n"
 }
 
 layer_names() {
@@ -164,18 +161,23 @@ layer_names() {
 }
 
 layer_hidden() {
-	{
+	_lh_m=$(
 		cat "$2/usr/share/toweros/state-mounts" 2> /dev/null
 		! sc_has "$1" module nfs || echo 'nvme/sys/nfs /var/lib/nfs' # its init script mounts it, tower-state does not
-	} | while read -r _lh_ds _lh_mp _; do
-		case $_lh_ds in '' | \#*) continue ;; esac
-		for _lh_d in rootfs $(sc_names "$1" module | sed 's|.*|modules/&/files|'); do
-			(cd "$3/$_lh_d$_lh_mp" 2> /dev/null && find . -type f) | LC_ALL=C sort | while IFS= read -r _lh_f; do
-				echo "layer: NOTE: $_lh_mp/${_lh_f#./} will not be seen: the state dataset $_lh_ds is mounted over" \
-					"$_lh_mp at boot. Put the file there on the running machine" >&2
-			done
-		done
-	done
+	)
+	for _lh_d in rootfs $(sc_names "$1" module | sed 's|.*|modules/&/files|'); do
+		(cd "$3/$_lh_d" 2> /dev/null && find . -type f -size +0c) | sed 's|^\.||'
+	done | LC_ALL=C sort -u | LC_ALL=C _lh_m=$_lh_m awk '
+		BEGIN {
+			n = split(ENVIRON["_lh_m"], l, "\n")
+			for (i = 1; i <= n; i++) if (split(l[i], f, " ") >= 2 && f[1] !~ /^#/) ds[f[2]] = f[1]
+		}
+		{
+			mp = ""
+			for (m in ds) if (index($0, m "/") == 1 && length(m) > length(mp)) mp = m
+			if (mp != "") print "layer: NOTE: " $0 " will not be seen: the state dataset " ds[mp] " is mounted over " mp \
+				" at boot. Put the file there on the running machine"
+		}' >&2
 	return 0
 }
 

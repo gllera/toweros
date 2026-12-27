@@ -446,7 +446,8 @@ Change the value in `system.conf` instead. The paths are:
 - Files are copied as they are. They are not templates.
 - A file under a state dataset's mountpoint (`/etc/libvirt/qemu`, `/var/lib/libvirt`, `/var/log`, each enabled module's
   `[dataset]`, and `/var/lib/nfs` with nfs) is never seen: the dataset is mounted over it at boot. It is not refused, but
-  a `layer: NOTE: /PATH will not be seen` line names it: put the file there on the running machine instead.
+  a `layer: NOTE: /PATH will not be seen` line names it: put the file there on the running machine instead. An empty
+  file gets no such line: it is how to have its directory made on the dataset.
 - A write that would leave the image root is refused. So is a file that would replace a directory or a directory
   that would replace a file.
 

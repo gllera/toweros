@@ -301,6 +301,16 @@ for m in $(sc_names "$W/full.recs" module); do
 done
 
 # ------------------------------------------------------------------------------------------- the generic checks bite
+t layer-checks-once
+# build/check.sh class 16 runs layer_run_checks on the built root again: the NOTEs are layer-build's, once a build
+rm -rf "$W/once"; mkdir -p "$W/once"; cp -R "$FULL" "$W/once/site"; : > "$W/once/mods"
+mkdir -p "$W/once/site/rootfs/var/log"; echo x > "$W/once/site/rootfs/var/log/x"
+cp -a "$RF" "$W/once/root"; echo 'nvme/sys/log /var/log' > "$W/once/root/usr/share/toweros/state-mounts"
+fx_manifest toweros-20261209.1
+TW_FETCH_SKIP=1 layer_run_checks "$W/full.recs" "$W/once/root" "$W/once/mods" "$W/once/site" > "$W/once/out" 2> "$W/once/err"
+check 'layer_run_checks: rc 0, no line' eq "$?:$(cat "$W/once/out" "$W/once/err")" 0:
+rm -f "$TW_ETC/toweros-manifest"
+
 t layer-checks-neg
 # lcn LINE: layer_checks (no fetch check) on $W/neg fails, rc 1, with "check: FAIL layer: LINE"
 lcn() {

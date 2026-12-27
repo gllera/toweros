@@ -84,10 +84,11 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # site_lost: the first of site/'s names that the image lacks, " site/F: …" (mtools cannot write every name, con say, and
-# writes some as another); nothing when it has them all
+# writes some as another); nothing when it has them all, or no site/ at all (then it was full before it got there)
 site_lost() {
 	[ -n "$site" ] || return 0
 	mkdir -p "$tmp/names" && mcopy -s -n -i "$out@@$OFF" ::/site "$tmp/names/" > /dev/null 2>&1
+	[ -d "$tmp/names/site" ] || return 0
 	(cd "$S" && find site) | LC_ALL=C sort | while IFS= read -r f; do
 		[ -e "$tmp/names/$f" ] ||
 			{ echo " $f: not in the image by that name: rename it, or, if the image is full, give a larger -s"; break; }
@@ -186,7 +187,8 @@ sec=$(sfdisk -d "$out" 2> /dev/null | sed -n 's/.*size= *\([0-9]*\),.*/\1/p')
 mkfs.vfat -F 32 -n TOWEROS --invariant --offset 2048 "$out" $((sec / 2)) > /dev/null || die "mkfs.vfat failed"
 export MTOOLS_SKIP_CHECK=1
 # shellcheck disable=SC2086
-mcopy -s -m -i "$out@@$OFF" $tops ::/ || die "mcopy failed:$(site_lost)"
+mcopy -s -m -i "$out@@$OFF" $tops ::/ ||
+	{ l=$(site_lost); die "mcopy failed:${l:- is $size too small for it all? Give a larger -s}"; }
 
 # ---------------------------------------------------------------- read-back verification (by content)
 rb=$tmp/rb

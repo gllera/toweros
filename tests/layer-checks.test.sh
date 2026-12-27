@@ -540,7 +540,7 @@ lb > "$T/o" 2> "$T/e"
 check 'every other name builds: rc 0' [ $? -eq 0 ] || sed 's/^/    /' "$T/o" "$T/e"
 
 t site-notes
-# what the layer takes but says, once every check has passed: a site's file under a state dataset's mountpoint
+# what the layer takes but says, once it is built: a site's file under a state dataset's mountpoint
 NOTE='layer: NOTE: [user root] has no key: root logs in on the console only'
 hidden() { echo "layer: NOTE: $1 will not be seen: the state dataset $2 is mounted over $3 at boot. Put the file there on the running machine"; }
 smbase() { mkbase; printf 'nvme/sys/qemu /etc/libvirt/qemu\nnvme/sys/log /var/log\n' > "$B/usr/share/toweros/state-mounts"; }
@@ -568,6 +568,23 @@ printf '[module foo]\n' >> "$SITE/system.conf"
 lb > "$T/o" 2> "$T/e"
 check "a site module's file under its own dataset, no module that is off: rc 0, its NOTE alone" \
 	eq "$?:$(cat "$T/e")" "0:$(hidden /var/lib/foo/conf nvme/sys/foo /var/lib/foo)"
+# an empty file: a module's way to have its directory on the dataset (git keeps no empty one, and tower-state makes the
+# layer's directories there), so no NOTE
+mkdir -p "$SITE/modules/foo/files/var/lib/foo/conf.d"
+: > "$SITE/modules/foo/files/var/lib/foo/conf.d/.keep"
+rm -rf "$OUTD"
+lb > "$T/o" 2> "$T/e"
+check '... an empty file beside it: no other NOTE' eq "$?:$(cat "$T/e")" "0:$(hidden /var/lib/foo/conf nvme/sys/foo /var/lib/foo)"
+# a mountpoint under another: the deepest dataset's file, one NOTE
+smbase; mksite
+mkdir -p "$SITE/modules/foo"
+printf '[module]\n[dataset nvme/sys/foo]\nmount = /var/log/foo\n' > "$SITE/modules/foo/module.conf"
+printf '[module foo]\n' >> "$SITE/system.conf"
+echo x | site_file var/log/foo/seed.log
+echo x | site_file var/log/foobar
+lb > "$T/o" 2> "$T/e"
+check 'under two mountpoints: one NOTE, the deepest' eq "$?:$(LC_ALL=C sort "$T/e")" "0:$(hidden /var/log/foo/seed.log nvme/sys/foo /var/log/foo
+hidden /var/log/foobar nvme/sys/log /var/log)"
 # nfs mounts its own, which is in no state-mounts
 smbase; mksite
 echo x | site_file var/lib/nfs/shares.exports
@@ -586,5 +603,10 @@ rm -rf "$OUTD"
 fx_manifest toweros-20261209.1
 lb > "$T/o" 2> "$T/e"
 check 'a keyless root on a host: rc 0, the NOTE' eq "$?:$(cat "$T/e")" "0:$NOTE"
+# what fails after the checks (here layer_diff's refusal) says none either
+echo x | site_file "$(printf 'etc/a\tb')"; rm -rf "$OUTD"
+lb > "$T/o" 2> "$T/e"
+check '... and none when the layer is refused after its checks' eq "$?:$(grep -c NOTE "$T/e")" 2:0
+rm -f "$TW_ETC/toweros-manifest"
 
 finish
