@@ -27,6 +27,7 @@ option = optional list zfsopt
 [pool *]
 vdevs = optional one text
 scrub-day = optional one day
+import = optional one enum:yes,no
 [user *]
 groups = optional one words
 key = optional list authkey

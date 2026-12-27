@@ -222,16 +222,18 @@ Without `[zfs]`, or with no key in it, the file is not written.
 
 ### [pool NAME]
 
-A ZFS pool that every boot imports. Optional. All of its keys are optional, so `[pool NAME]` alone is valid.
+A ZFS pool. Optional. All of its keys are optional, so `[pool NAME]` alone is valid.
 
-`nvme` and `hdd` are imported whether you declare them or not, and `tower-init` makes them. Any other pool is yours to
-make (`zpool create`) or to bring from another system, and needs its section: the boot then imports it after `hdd`,
-through the links in `/dev/disk/by-id/`, and mounts its datasets. One that fails is logged (`grep zfs-import-hdd
-/var/log/messages`) and stops nothing else: samba and nfs start after these imports, and still need `hdd` alone. An
-encrypted dataset waits for its key: `zfs load-key` it, then `zfs mount` it.
+Every boot imports `nvme` and `hdd`, declared or not, and `tower-init` makes them. The base leaves any other pool alone
+unless its section says `import = yes`. Then every boot imports it after `hdd`, through the links in `/dev/disk/by-id/`,
+and mounts its datasets. A failure is logged (`grep zfs-import-hdd /var/log/messages`) and stops nothing else: samba and
+nfs still need `hdd` alone, and start after these imports. An encrypted dataset waits for its key: `zfs load-key` it,
+then `zfs mount` it.
 
-- **Never declare a pool that a guest uses** on a disk you pass to it: both systems would write to it, and that
-  destroys it. Do not count on the refusal below: a guest without a hostid leaves nothing to refuse by.
+Before you write `import = yes`:
+
+- **Never for a pool whose disk a VM gets.** Both systems would write to it, and that destroys it. Nothing stops you:
+  the import does not see the VM, nor the VM's start the import.
 - **A pool from another system** that was not exported there is refused, when that system has a hostid. Once no other
   system uses the pool, run `zpool import -f -N NAME` once, then reboot. Always with `-N`: without it the import mounts
   every dataset at once, wherever its mountpoint says.
@@ -243,8 +245,9 @@ encrypted dataset waits for its key: `zfs load-key` it, then `zfs mount` it.
 
 | Key | Need | Card | Type | Default | What it does |
 |---|---|---|---|---|---|
-| `vdevs` | optional | one | `text` | none | The pool's layout. Written to `/etc/toweros/pools`, one `NAME` and `vdevs` line per pool (`-` when absent). Nothing acts on `vdevs` yet: `tower-init` takes each pool's layout as its own arguments (`--nvme`, `--hdd`). The boot reads the names. A live switch (`tower-config switch`) writes the file, and the next boot imports a pool it adds. |
+| `vdevs` | optional | one | `text` | none | The pool's layout. Written to `/etc/toweros/pools`, one `NAME` and `vdevs` line per pool (`-` when absent). Nothing acts on it yet: `tower-init` takes each pool's layout as its own arguments (`--nvme`, `--hdd`). A live switch (`tower-config switch`) writes it, as nothing reads it at run time. |
 | `scrub-day` | optional | one | `day` | none | Adds a cron line to `/etc/crontabs/root` that scrubs the pool at 03:00 on that day of the month. |
+| `import` | optional | one | `enum:yes,no` | none | `yes`: every boot imports the pool, from the next one on. **Never `yes` for a pool whose disk a VM gets** (above). `no`: the base leaves the pool alone. So it does with no key, but then the build, and each `tower-config` or `tower-update` that builds a generation, prints `layer: NOTE: [pool NAME] has no import: …`: write `no` when a module or a guest of yours uses the pool. Refused on `nvme` and `hdd`, which every boot imports. |
 
 ### [user NAME]
 
@@ -420,6 +423,7 @@ Change the value in `system.conf` instead. The paths are:
 | `/etc/modprobe.d/site.conf` | `[passthrough] ids`, `[kernel] blacklist` | when either gives a line |
 | `/etc/modprobe.d/zfs.conf` | `[zfs]` | when `[zfs]` gives a line |
 | `/etc/toweros/host.conf`, `/etc/toweros/pools`, `/etc/toweros-features` | `[host]`, `[passthrough]`, `[pool]`, `[module]` | always |
+| `/etc/toweros/import-pools` | `[pool] import` | when a `[pool]` says `import = yes` |
 | `/etc/localtime` | `[host] timezone` | always; the check requires the zone's file |
 | `/etc/crontabs/root` | `[pool] scrub-day`, `[module vm-backup]` | edited only when a `[pool]` has a `scrub-day` or vm-backup is enabled: one `0 3 DAY * * /usr/sbin/zpool scrub NAME` line per pool, and vm-backup's one line. A file of your own replaces the base's lines too; it must keep each scrub line, and run each replica's `/usr/local/sbin/tower-vm-backup SRC DST`, at any hour and in any number of lines (a name with a space in quotes) |
 | `/etc/ssh/sshd_config` | `[user root] key`, `[host] ip4` | edited: `ListenAddress` with a static `ip4`; `AllowUsers root` and `PermitRootLogin prohibit-password` only with a `key`, else `PermitRootLogin no`. It must keep those lines and the base's own (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`, …), each before any other line of its keyword and before any `Match`: sshd takes the first. A `Match` block may not turn a password login on. An `Include`'s files are read too: name one of the image, without quotes |

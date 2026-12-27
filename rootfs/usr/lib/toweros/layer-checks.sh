@@ -94,13 +94,15 @@
 #
 # layer_refusals RECS   what this release refuses from the records alone, no root read: what its boot side cannot
 #   take (ip4 = dhcp; no gw4; an address anywhere but [bridge br0] with ports = lan0, or without [nic lan0]; a
-#   [user NAME] other than root); [passthrough] bdfs without ids (bless's L3 finds bdfs on vfio-pci, and
+#   [user NAME] other than root); an import key on [pool nvme] or [pool hdd], which the base imports whatever it
+#   says (R209); [passthrough] bdfs without ids (bless's L3 finds bdfs on vfio-pci, and
 #   only ids binds a device to it); a [kernel] cmdline word no entry's options carry (lib.sh's opt_refused, one line
 #   each: gen_install and check.sh class 11 refuse it too, R174). A root with no key is no refusal (layer_notes).
 #   One "check: FAIL layer: MESSAGE" line each on stdout, in that order. rc 0 none, 1 at least one. layer_checks runs
 #   it as its (f); build.sh's preflight runs it (site_validate) before an id is taken, so a refusal costs no build.
 #
-# layer_notes RECS   what this release takes but says, from the records alone: root with no key (no `key` in
+# layer_notes RECS   what this release takes but says, from the records alone: a [pool NAME] but nvme and hdd with no
+#   import key (the base does not import it: one line each, on stderr, R209); root with no key (no `key` in
 #   [user root], or no [user root] at all: sshd lets nobody in) prints "layer: NOTE: [user root] has no key: root logs
 #   in on the console only" on stderr. rc 0. Only build.sh's preflight runs it (site_validate, after layer_refusals
 #   pass), so a build says it once; layer_checks does not.
@@ -637,6 +639,10 @@ layer_refusals() {
 	done <<EOT
 $(sc_names "$_lr_recs" user)
 EOT
+	for _lr_p in nvme hdd; do
+		[ -z "$(sc_one "$_lr_recs" pool "$_lr_p" import)" ] ||
+			_lr_fail "[pool $_lr_p] import: the base imports nvme and hdd at every boot: leave it out"
+	done
 	[ -z "$(sc_one "$_lr_recs" passthrough - bdfs)" ] || [ -n "$(sc_one "$_lr_recs" passthrough - ids)" ] ||
 		_lr_fail "[passthrough] bdfs needs ids: bless finds bdfs on vfio-pci, and only ids binds a device to it"
 	# the words no entry's options carry: lib.sh's opt_refused, gen_install's rule (a word is never glob-expanded)
@@ -650,6 +656,11 @@ EOT
 }
 
 layer_notes() {
+	sc_names "$1" pool | while read -r _ln_p; do
+		case $_ln_p in nvme | hdd) continue ;; esac
+		[ -n "$(sc_one "$1" pool "$_ln_p" import)" ] ||
+			echo "layer: NOTE: [pool $_ln_p] has no import: the base does not import it. Write import = yes if it should, or import = no if a module or a guest of yours uses it" >&2
+	done
 	[ -n "$(sc_get "$1" user root key)" ] ||
 		echo "layer: NOTE: [user root] has no key: root logs in on the console only" >&2
 	return 0

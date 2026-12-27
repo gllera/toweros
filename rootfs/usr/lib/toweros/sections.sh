@@ -8,7 +8,8 @@
 # host_iface RECS       the [bridge]'s name, else the first [nic]'s; empty with neither. rc 2 with two [bridge]s
 # render_own RECS ROOT  the files system.conf alone decides: etc/hostname, hosts, resolv.conf (with dns),
 #                       udev/rules.d/70-toweros-net.rules, network/interfaces, modprobe.d/site.conf (when it has
-#                       a line) and zfs.conf (with [zfs]), toweros/host.conf, toweros/pools, toweros-features
+#                       a line) and zfs.conf (with [zfs]), toweros/host.conf, toweros/pools, toweros/import-pools
+#                       (when a [pool] says import = yes), toweros-features
 # render_edits RECS ROOT  edits of the base's own files, each keeping the file's mode and owner: etc/localtime,
 #                       etc/crontabs/root (the scrub lines), root/.ssh/authorized_keys, etc/ssh/sshd_config
 # render_sections RECS ROOT  render_own, then render_edits
@@ -138,6 +139,14 @@ _sec_pools() {
 	done
 }
 
+# _sec_import RECS: the pools whose section says import = yes, a name a line: import-hdd imports those, and no other
+# pool but hdd (R209)
+_sec_import() {
+	sc_names "$1" pool | while read -r _sec_p; do
+		[ "$(sc_one "$1" pool "$_sec_p" import)" != yes ] || echo "$_sec_p"
+	done
+}
+
 _sec_features() {
 	_sec_f=0
 	sc_has "$1" module samba && _sec_f=1
@@ -167,6 +176,8 @@ EOT
 	fi
 	_sec_host_conf "$1" | _sec_put "$2/etc/toweros/host.conf" 0644 || return 1
 	_sec_pools "$1" | _sec_put "$2/etc/toweros/pools" 0644 || return 1
+	_sec_s=$(_sec_import "$1")
+	[ -z "$_sec_s" ] || printf '%s\n' "$_sec_s" | _sec_put "$2/etc/toweros/import-pools" 0644 || return 1
 	_sec_features "$1" | _sec_put "$2/etc/toweros-features" 0644 || return 1
 }
 

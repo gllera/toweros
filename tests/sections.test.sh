@@ -155,6 +155,23 @@ check 'render_own writes exactly its ten paths' cmp -s "$T/got-paths" "$T/want-p
 	diff "$T/want-paths" "$T/got-paths"
 check 'ten' eq "$(wc -l < "$T/got-paths" | tr -d ' ')" 10
 
+t import-pools
+# the pools whose section says import = yes, for import-hdd (R209); etc/toweros/pools keeps its lines, every pool's
+printf '%s\n' '[host]' 'name = h' 'ip4 = dhcp' '[pool nvme]' '[pool tank]' 'import = yes' '[pool old]' 'import = no' \
+	'[pool bare]' '[pool media.2]' 'vdevs = mirror a b' 'import = yes' > "$T/p.conf"
+sc_parse "$T/p.conf" > "$T/p.recs"
+mkdir "$T/p"
+render_own "$T/p.recs" "$T/p"
+check 'rc 0' [ $? -eq 0 ]
+check 'etc/toweros/import-pools: those with yes alone' eq "$(cat "$T/p/etc/toweros/import-pools")" 'tank
+media.2'
+check '...0644 0:0' eq "$(mode "$T/p/etc/toweros/import-pools")" '644 0:0'
+check 'etc/toweros/pools: every pool, as ever' eq "$(cat "$T/p/etc/toweros/pools")" "nvme${TAB}-
+tank${TAB}-
+old${TAB}-
+bare${TAB}-
+media.2${TAB}mirror a b"
+
 # ------------------------------------------------------------------------------------------- a small DHCP site
 t dhcp-site
 cat > "$T/h.conf" <<'EOF2'
@@ -191,6 +208,7 @@ check 'no pools: crontab is the base' cmp -s "$T/h/etc/crontabs/root" "$T/base/e
 check 'features all off' eq "$(cat "$T/h/etc/toweros-features")" 'samba=0
 nfs=0'
 check 'pools file is empty' test ! -s "$T/h/etc/toweros/pools"
+check 'no import-pools' not test -e "$T/h/etc/toweros/import-pools"
 
 t nic-only
 printf '[host]\nname = n\nip4 = 10.0.0.5/24\ngw4 = 10.0.0.1\n[nic eth0]\nmac = 02:00:00:00:00:01\n' > "$T/n.conf"

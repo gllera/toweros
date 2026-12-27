@@ -93,8 +93,8 @@ Add the rest when you need it:
 
 - `[kernel]`: the IOMMU word (`intel_iommu=on` or `amd_iommu=on`), any CPU isolation, the drivers to keep off the
   host; and `[passthrough]`.
-- `[zfs]`, and a `[pool NAME]` for each pool with its `scrub-day`. A pool besides `nvme` and `hdd` is imported only with
-  its section.
+- `[zfs]`, and a `[pool NAME]` for each pool with its `scrub-day`.
+  A pool besides `nvme` and `hdd` is imported only when its section says `import = yes`.
 - The modules: `samba`, `nfs`, `smartd` (your disks by `/dev/disk/by-id/`), `syslog-remote` (a log host),
   `vm-backup` (one `replica` per VM disk to copy to `hdd`) and `beszel` (a monitoring agent).
 - Your own additions: checks in `sites/<name>/checks.sh`, extra files in `sites/<name>/rootfs/`, modules in
@@ -165,11 +165,11 @@ Log in as root, then:
    disk, and refuses one that is not blank.
 2. Try it first: `tower-init --dry-run --nvme '<vdev spec>' [--hdd '<vdev spec>']`. A spec is written as for
    `zpool create`, as one argument: for example `'mirror /dev/disk/by-id/nvme-A /dev/disk/by-id/nvme-B'`. Each disk
-   needs a link in `/dev/disk/by-id/`, where every boot looks for the pools: in a VM, give the disk a serial.
+   needs a link in `/dev/disk/by-id/`, where every boot looks for the pools: in a VM, give the disk a serial. Without
+   `--hdd` now, you can add `hdd` at any time: `tower-init` with `--hdd` alone leaves `nvme` as it is.
 3. If the dry run passes, run the same command with `--yes` in place of `--dry-run`, then `reboot`.
 
-The next boot imports the pools and mounts the state. `tower-health once` reports how the host is doing. A host set up
-without `hdd` can add it at any time: `tower-init` with `--hdd` alone, which leaves `nvme` as it is.
+The next boot imports the pools and mounts the state. `tower-health once` reports how the host is doing.
 
 ### What persists
 

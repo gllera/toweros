@@ -1,9 +1,9 @@
 #!/sbin/openrc-run
-# zfs-import-hdd (design §3.8): imports hdd, then the site's other pools, in the background, after libvirtd, so that a
-# slow or failing pool never delays or fails the boot. The work is /usr/libexec/toweros/import-hdd.
+# zfs-import-hdd (design §3.8): imports hdd, then the other pools the site asks for, in the background, after libvirtd,
+# so that a slow or failing pool never delays or fails the boot. The work is /usr/libexec/toweros/import-hdd.
 # shellcheck shell=ash disable=SC2034
 
-description="Import hdd and the other pools of the site in the background (never fatal), then start samba and nfs if enabled"
+description="Import hdd, and the other pools the site asks for, in the background (never fatal); then start samba and nfs"
 
 depend() {
 	after libvirtd

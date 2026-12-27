@@ -1,9 +1,10 @@
 #!/bin/sh
 # /usr/libexec/toweros/import-hdd (design §3.8): started in the background by /etc/init.d/zfs-import-hdd.
 # Imports hdd by id with no cachefile (its own command: `zpool import nvme hdd` would import nvme *renamed* to hdd) and
-# mounts its datasets; then each other pool the site declares but nvme (R209: the names in /etc/toweros/pools), one at a
-# time, whatever became of hdd; then, with hdd imported and mounted, starts samba when the image has samba=1 and nfs
-# when it has nfs=1 (R149; lib.sh's hdd_services names them), whose shares may be on any of these pools.
+# mounts its datasets; then each pool of /etc/toweros/import-pools, whose section of the site says import = yes (R209;
+# any other the site declares is left alone), one at a time, whatever became of hdd; then, with hdd imported and
+# mounted, starts samba when the image has samba=1 and nfs when it has nfs=1 (R149; lib.sh's hdd_services names them),
+# whose shares may be on any of these pools.
 # Another pool may come from another system. It is never forced: `zpool import` refuses one that another system used
 # last, and the line says what to do once by hand. Its datasets are mounted one by one, those `zfs mount -a` would
 # mount, except one whose mountpoint would hide a part of the running system (on_system).
@@ -80,10 +81,9 @@ if import_pool hdd; then
 	fi
 fi
 
-# a line is NAME<tab>VDEVS, the name without a blank (site.sh's sc_name_ok)
+# a name a line, none with a blank (site.sh's sc_name_ok), nor nvme or hdd (layer_refusals); no file, no such pool
 # shellcheck disable=SC2013
-for p in $(cut -f 1 "$TW_ETC/toweros/pools" 2> /dev/null); do
-	case $p in nvme | hdd) continue ;; esac
+for p in $(cat "$TW_ETC/toweros/import-pools" 2> /dev/null); do
 	import_pool "$p" || continue
 	say "$p imported"
 	mount_pool "$p"

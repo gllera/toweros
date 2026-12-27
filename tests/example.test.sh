@@ -215,6 +215,23 @@ check '[kernel] cmdline with an old rig word: no line (R175: it means nothing)' 
 	eq "$(rf '[kernel]\ncmdline = intel_iommu=on toweros.rig toweros.wd_t=20\n' 2>&1)" ''
 AKEY='key = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAdopterKeyAdopterKeyAdopterKeyAdopterKeyAdo me@adopter\n'
 check 'a real key in [user root]: no line, no NOTE' eq "$(rf "$AKEY" 2>&1)$(rn "$AKEY")" ''
+# [pool NAME] import: the base imports nvme and hdd, and another pool only where its section says so (R209)
+pnote() { echo "layer: NOTE: [pool $1] has no import: the base does not import it. Write import = yes if it should, or import = no if a module or a guest of yours uses it"; }
+check 'a pool without import: no refusal' eq "$(rf '[pool tank]\nscrub-day = 3\n' 2>&1; echo "rc $?")" 'rc 0'
+check '... a NOTE for each' eq "$(rn "${AKEY}[pool tank]\nscrub-day = 3\n[pool old.1]\n")" "$(pnote tank)
+$(pnote old.1)"
+check 'import = yes, import = no: no line, no NOTE' \
+	eq "$(rf '[pool tank]\nimport = yes\n[pool old]\nimport = no\n' 2>&1)$(rn "${AKEY}[pool tank]\nimport = yes\n[pool old]\nimport = no\n")" ''
+for p in nvme hdd; do
+	for v in yes no; do
+		check "import = $v on $p: refused" variant "s|^\\[pool $p\\]|&\\nimport = $v|" \
+			"[pool $p] import: the base imports nvme and hdd at every boot: leave it out"
+	done
+done
+mkdir -p "$W/psite2"
+{ cat "$EXAMPLE/system.conf"; printf '[pool tank]\nimport = maybe\n'; } > "$W/psite2/system.conf"
+sv "$W/psite2"
+check 'import takes yes or no' eq "$(cat "$W/sv.rc"):$(cat "$W/sv.err")" "1:system.conf: [pool tank] import: 'maybe' is not enum:yes,no"
 check 'no key in [user root]: the NOTE, from layer_notes alone' eq "$(rf '' 2>&1)/$(rn '')" "/$NOTE"
 sed '/^\[user root\]$/d' "$EXAMPLE/system.conf" > "$W/noroot.conf"
 sc_parse "$W/noroot.conf" > "$W/noroot.recs"

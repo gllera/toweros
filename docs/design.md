@@ -22,7 +22,7 @@ layer's sources, which the base's own `layer-build` makes into a site's layer, �
 reference, `sites/example/` the template); `tools/` (`tw`, `towerdev/`, `compare-roots.sh`, `reproduce.allow`, §5.3);
 `tests/` (§5.1); `docs/` (§3.14's report spec). Generated into the image: `/etc/toweros-manifest`,
 `/usr/share/toweros/{bootstrap-modules,state-mounts,state-skel}`; by the layer: §3.15's *rendered* files,
-`/etc/toweros-features`, `/etc/toweros/{host.conf,pools,layer.manifest,site/}` and the generation's
+`/etc/toweros-features`, `/etc/toweros/{host.conf,pools,import-pools,layer.manifest,site/}` and the generation's
 `/etc/toweros-manifest` (§2.6). Outputs (gitignored, kept: §2.9):
 `out/<id>/{toweros/<id>/,gen/<id>/,site/,systemd-bootx64.efi,build.log}` (the base, generation 1 and a copy of
 `sites/<site>/`, §2.8; the check's `stick.img`, with no seed, only until the check passes), `cache/inputs/<id>/`.
@@ -498,9 +498,9 @@ failed try's kmsg line and the final failure's eerror. No export at shutdown; no
 ### 3.8 `zfs-import-hdd` (`etc/init.d/zfs-import-hdd` → `usr/libexec/toweros/import-hdd`)
 
 Backgrounded after libvirtd: 1. noimport → exit; 2. `hdd` alone (`zpool import nvme hdd` renames nvme to hdd), then
-`zfs mount -R hdd`; 3. each other pool of `/etc/toweros/pools` but nvme, hdd or not: imported so, never `-f`, its
-datasets mounted one by one, but none that would hide the running system, nvme or hdd (R209); 4–5. with hdd, `samba=1`, `nfs=1`
-(§3.11, §3.11b) → `rc-service samba|nfs start`, stderr `/dev/null`. A failure is logged (syslog, kmsg), never fatal.
+`zfs mount -R hdd`; 3. each pool of `/etc/toweros/import-pools` (`import = yes`), hdd or not: imported so, never `-f`,
+its datasets mounted one by one, but none that would hide the running system, nvme or hdd (R209); 4–5. with hdd, once 3
+ends: `rc-service samba|nfs start`, if on. A failure is only logged.
 
 ### 3.9 `tower-state` (`etc/init.d/tower-state`)
 
@@ -753,9 +753,9 @@ rc 2: the change takes a reboot. Every reason is said, one `switch: WHY` line ea
 
 rc 1: a file it cannot read (a read error midway too), a `system.conf` that does not parse, a usage error. **Boot-only**
 paths: layer-build's `boot-only` records (each named with its reader in `rootfs/usr/libexec/toweros/layer-build`'s
-header) and switch.sh's own (above); `hwdb.d`, `usr/lib/firmware/`, the sysctl files and `etc/toweros/pools` are written
-live. **Never restarted live**: `_SW_NEVER`, by OpenRC name, R177 item 2's list (site.sh's `SC_NEVER_LIVE`, which
-modules.sh reads too), checked against the restarted service, not those that need it.
+header) and switch.sh's own (above); `hwdb.d`, `usr/lib/firmware/`, the sysctl files, `etc/toweros/pools` and
+`etc/toweros/import-pools` are written live. **Never restarted live**: `_SW_NEVER`, by OpenRC name, R177 item 2's list
+(site.sh's `SC_NEVER_LIVE`, which modules.sh reads too), checked against the restarted service, not those that need it.
 
 **No difference.** A state path, at or under the mountpoint (literal, trailing slashes dropped) of a state dataset
 mounted there (a `state-mounts` line), is the dataset's: nothing compares or writes it (the apply says `switch: /P is
