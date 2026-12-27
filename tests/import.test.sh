@@ -91,9 +91,9 @@ zi_start
 check 'rc 0' eq $? 0
 check 'probe argv' called 'zpool list -H -o name nvme'
 check 'exact import argv' called "$IMPORT_NVME"
-check 'zfs mount -a' called 'zfs mount -a'
+check 'zfs mount -R nvme' called 'zfs mount -R nvme'
 check 'probe → import → mount' before 'zpool list -H -o name nvme' "$IMPORT_NVME"
-check 'import before mount' before "$IMPORT_NVME" 'zfs mount -a'
+check 'import before mount' before "$IMPORT_NVME" 'zfs mount -R nvme'
 check 'one import only' eq "$(ncalls '^zpool import')" 1
 check 'never imports hdd here' not called_like 'hdd'
 
@@ -103,7 +103,8 @@ echo 0 > "$T/stub/zpool.list.rc"
 zi_start
 check 'rc 0' eq $? 0
 check 'no import' not called_like '^zpool import'
-check 'zfs mount -a' called 'zfs mount -a'
+check 'zfs mount -R nvme' called 'zfs mount -R nvme'
+check "started again by hand: no other pool's datasets" eq "$(ncalls '^zfs mount')" 1
 
 t zi-import-fails
 setup
@@ -115,7 +116,7 @@ check 'eerror' called_like '^eerror'
 check '...with zpool'"'"'s stderr' called_like "^eerror zpool import of nvme failed (7 tries over 30 s): $ERR\$"
 check 'logged with it' logged "toweros-zfs-import: zpool import of nvme failed (7 tries over 30 s): $ERR\$"
 check 'each retry with it' logged "toweros-zfs-import: zpool import of nvme failed (try 1): $ERR: retry in 5 s\$"
-check 'no zfs mount -a' not called_like '^zfs'
+check 'no zfs mount' not called_like '^zfs'
 # a by-id race right after udev-settle is transient: the import is retried every 5 s for 30 s before it fails
 check 'the import was tried 7 times (0, 5, …, 30 s)' eq "$(ncalls '^zpool import')" 7
 check '5 s between tries' eq "$(grep '^sleep' "$T/calls" | sort -u)" 'sleep 5'
@@ -129,7 +130,7 @@ zi_start
 check 'rc 0' eq $? 0
 check 'three tries' eq "$(ncalls '^zpool import')" 3
 check 'two sleeps' eq "$(ncalls '^sleep 5')" 2
-check 'zfs mount -a after the import' before "$IMPORT_NVME" 'zfs mount -a'
+check 'zfs mount -R nvme after the import' before "$IMPORT_NVME" 'zfs mount -R nvme'
 check 'the success after retries is logged' logged 'toweros-zfs-import: .*imported .*after 3'
 
 t zi-mount-fails
@@ -138,7 +139,7 @@ echo 1 > "$T/stub/zfs.rc"
 cp "$T/err.txt" "$T/stub/zfs.err"
 zi_start
 check 'mount failure returned' test $? -ne 0
-check 'logged with zfs'"'"'s stderr' logged "toweros-zfs-import: zfs mount -a failed (rc 1): $ERR\$"
+check 'logged with zfs'"'"'s stderr' logged "toweros-zfs-import: zfs mount -R nvme failed (rc 1): $ERR\$"
 
 t zi-depend
 setup

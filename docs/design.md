@@ -492,8 +492,8 @@ host.conf (<path>): they fail`. The soft check S1 arpings the router (`HOST_GW4`
 ### 3.7 `zfs-import` (`etc/init.d/zfs-import`, replaces zfs-openrc's)
 
 Default runlevel, before tower-state; skipped with noimport. `zpool import -N -d /dev/disk/by-id -o cachefile=none
-nvme`, retried 30 s, then `zfs mount -a`; a failure is rc 1. The last two lines of its stderr (`tw_try`, §3.1) end each
-failed try's kmsg line and the final failure's eerror. No export at shutdown; no `/etc/hostid`.
+nvme`, retried 30 s, then `zfs mount -R nvme`; a failure is rc 1. The last two lines of its stderr (`tw_try`, §3.1) end
+each failed try's kmsg line and the final failure's eerror. No export at shutdown; no `/etc/hostid`.
 
 ### 3.8 `zfs-import-hdd` (`etc/init.d/zfs-import-hdd` → `usr/libexec/toweros/import-hdd`)
 
@@ -915,7 +915,7 @@ harness's boot in another mode (R175): its entries are a production stick's, its
 | Serial console | inittab `ttyS0::respawn:/usr/libexec/toweros/serial-getty`; `/etc/securetty` has ttyS0; the kernel console comes from outside the entries (`console=` is a word no entry carries): the boot test passes `console=ttyS0,115200n8` in an SMBIOS type 11 `io.systemd.boot.kernel-cmdline-extra` string |
 | Pools a harness makes off the host: `zpool create -o compatibility=openzfs-2.3` | `/usr/share/zfs/compatibility.d/openzfs-2.3` in the rootfs (checked) |
 | `toweros.noimport` / hold | `tw_flag` (cmdline, or `/run/toweros.<f>` for hold and noimport only); zfs-import, zfs-import-hdd, tower-state and pstore-archive skip; bless re-checks hold every iteration |
-| Boot-count variants: no MAC rule, `pre-up sleep infinity`, `sleep infinity` after `zfs mount -a` | `rootfs.cpio.zst` is plain newc + zstd with no signature inside: a harness unpacks, patches, repacks and recomputes the variant's `SHA256SUMS`, in scratch only. The modloop is untouched, so `TOWEROS_MODLOOP_SHA256` still matches |
+| Boot-count variants: no MAC rule, `pre-up sleep infinity`, `sleep infinity` after zfs-import's mount | `rootfs.cpio.zst` is plain newc + zstd with no signature inside: a harness unpacks, patches, repacks and recomputes the variant's `SHA256SUMS`, in scratch only. The modloop is untouched, so `TOWEROS_MODLOOP_SHA256` still matches |
 | tower-update in a test | `TW_HDDSRC` = `/mnt/hdd/backups/toweros` (the boot test copies its second id there) |
 | Order check replacing "no circular dependency" (OpenRC breaks a cycle silently, boot §4.2) | check.sh's `rc-depend` model at build time; a harness can check the booted order in the serial log |
 | Footprint | check.sh logs the uncompressed cpio size (the tmpfs root's Shmem) |

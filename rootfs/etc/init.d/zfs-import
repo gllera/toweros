@@ -43,9 +43,10 @@ start() {
 		eend 0
 	fi
 	ebegin "Mounting ZFS datasets"
-	tw_try zfs mount -a
+	# not -a: started again by hand, it finds the site's other pools imported, and would mount what import-hdd left out
+	tw_try zfs mount -R nvme
 	rc=$?
 	eend $rc ${TW_ERR:+"$TW_ERR"}
-	[ "$rc" -eq 0 ] || tw_log "$TW_TAG" "zfs mount -a failed (rc $rc)${TW_ERR:+: $TW_ERR}"
+	[ "$rc" -eq 0 ] || tw_log "$TW_TAG" "zfs mount -R nvme failed (rc $rc)${TW_ERR:+: $TW_ERR}"
 	return $rc
 }
