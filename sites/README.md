@@ -365,6 +365,11 @@ that changes the devices reloads smartd, whose init script's reload (a HUP) make
 device = /dev/disk/by-id/ata-EXAMPLE -d removable -n standby,48,q -s L/../10/./02
 ```
 
+The build, on the host too, has smartd itself read these lines, no disk touched, and refuses one it cannot read, naming
+it: smartd would then watch no disk at all. A disk that is not there, by a wrong id or a wrong `-d` type too, fails
+nothing and is only logged: after a change, look for smartd's `not available` and `Monitoring` lines in
+`/var/log/messages`.
+
 ### syslog-remote
 
 Forwards every system log line to a log store over UDP. The local log file is kept. Its module declares

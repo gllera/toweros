@@ -1187,6 +1187,7 @@ printf 'root:x:0:\nusers:x:100:\n' > "$UR/etc/group"
 mkdir -p "$UR/etc/init.d" "$UR/etc/crontabs"
 cp "$ROOT/tests/fixtures/samba/init.d-samba" "$UR/etc/init.d/samba"
 touch "$UR/etc/init.d/smartd"
+fx_smartd "$UR"
 chmod 0755 "$UR/etc/init.d/samba" "$UR/etc/init.d/smartd"
 printf '# the base smartd.conf: comments only\n# a second comment\n' > "$UR/etc/smartd.conf"
 printf '0 4 1 * * /usr/local/sbin/tower-stick-check\n' > "$UR/etc/crontabs/root"
@@ -1333,6 +1334,41 @@ for m in samba nfs beszel smartd syslog-remote vm-backup; do
 	check "mod_checks $m on the applied root: rc 0" [ $? -eq 0 ]
 	check "  and silent" test ! -s "$W/out"
 done
+# smartd's: smartd itself reads the rendered file, in the root, and never gets as far as a disk (smartd.disks). It
+# reads no file with DEVICESCAN. smck CONF-LINES: mod_checks smartd on a root whose smartd.conf is the base's two
+# comment lines and the lines (printf %b), with the options D1 and D2; its rc, its lines in $W/out
+SR=$W/smartroot
+mkroot "$SR" && fx_smartd "$SR"
+smck() {
+	rm -f "$SR/smartd.ran" "$SR/smartd.disks"
+	printf '# one\n# two\n%b' "$1" > "$SR/etc/smartd.conf"
+	mod_checks "$W/ur" smartd "$UM/smartd" "$SR" > "$W/out"
+	echo $?
+}
+smbad() { echo "check: FAIL module smartd: smartd cannot read smartd.conf, and would watch no disk at all: $1"; }
+check "smartd's checks: lines smartd reads: rc 0" eq "$(smck "$D1\n$D2\n"):$(cat "$W/out")" 0:
+check '  smartd read them' eq "$(cat "$SR/smartd.ran")" '-q onecheck -c -'
+check '  and went to no disk' test ! -e "$SR/smartd.disks"
+check '  the root is as it was but for the stand-in' eq "$(cd "$SR" && ls -d smartd.* etc/smartd*)" "$(printf 'etc/smartd.conf\nsmartd.ran')"
+check '  no final newline: rc 0' eq "$(smck "$D1\n$D2")" 0
+check '  a last line that ends in a \, with a newline or none: rc 0' \
+	eq "$(smck "$D1\n$D2\n/dev/x -a \\\\\n")$(smck "$D1\n$D2\n/dev/x -a \\\\")" 00
+check '  a comment after a line, a DEFAULT line: rc 0' eq "$(smck "DEFAULT -a\n$D1\n$D2\n/dev/x -a # DEVICESCAN\n")" 0
+check 'one wrong word in the second line: rc 1' eq "$(smck "$D1\n$D2\n$D2 -Z\n")" 1
+check "  the line and smartd's reason, alone" eq "$(cat "$W/out")" \
+	"$(smbad "File smartd.conf line 5 (drive ${D2%% *}): unknown Directive: -Z (line 5: $D2 -Z)")"
+check '  no disk' test ! -e "$SR/smartd.disks"
+check 'the last word missing: rc 1' eq "$(smck "$D1\n$D2\n/dev/x\n/dev/y -a -n\n")" 1
+check "  the line at fault, not the one smartd only remarks on" eq "$(cat "$W/out")" \
+	"$(smbad 'File smartd.conf line 6 (drive /dev/y): Missing argument to -n Directive (line 6: /dev/y -a -n)')"
+for l in 'DEVICESCAN' '\t DEVICESCAN -a' '/dev/x -a\nDEVICESCAN -m root' '\\\nDEVICESCAN'; do
+	check "DEVICESCAN as '$l': rc 1" eq "$(smck "$D1\n$D2\n$l\n")" 1
+	check '  its line' eq "$(cat "$W/out")" 'check: FAIL module smartd: smartd.conf has DEVICESCAN'
+	check '  and smartd is not run' test ! -e "$SR/smartd.ran"
+done
+rm -f "$SR/usr/sbin/smartd"
+check 'no smartd that answers: rc 1' eq "$(smck "$D1\n$D2\n")" 1
+check '  and says so' grep -q '^check: FAIL module smartd: smartd did not judge smartd.conf: .' "$W/out"
 # vm-backup's: every replica's command is in a line cron runs, wherever a site's own rootfs/etc/crontabs/root puts it.
 # cronck LINES: mod_checks vm-backup on a root whose crontab is LINES (printf %b); its rc, its lines in $W/out
 CV=$W/cronroot

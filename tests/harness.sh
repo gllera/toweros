@@ -43,6 +43,9 @@
 #   efivar_path NAME       the fixture file of efivar NAME
 #   fx_busybox_root DIR    a chroot-able root: the running busybox and its musl loader copied into DIR, `busybox
 #                          --install -s` run inside it (needs root and a dynamic busybox, as alpine's); rc 1 if not
+#   fx_smartd DIR          a stand-in for smartd in a fx_busybox_root DIR: smartd 7.5's order and words for a config on
+#                          stdin (its first syntax error, exit 2), knowing the directives by name alone; it leaves
+#                          DIR/smartd.ran when it ran, and DIR/smartd.disks where the real one goes on to the disks
 #   hexof FILE             the file's bytes as space-separated 2-digit hex (od), one line
 #   fx_base_files DIR      what the base's policy reads (layer-checks.sh's base_* functions, check.sh's classes 3 to
 #                          15) as a real base holds it, into a fx_busybox_root DIR: the policy files from rootfs/ and
@@ -283,6 +286,34 @@ fx_base_files() { # DIR
 		return 1
 	: > "$1/usr/lib/qemu/qemu-bridge-helper" && chown 0:36 "$1/usr/lib/qemu/qemu-bridge-helper" &&
 		chmod 4710 "$1/usr/lib/qemu/qemu-bridge-helper"
+}
+fx_smartd() { # DIR
+	mkdir -p "$1/usr/sbin" && cat > "$1/usr/sbin/smartd" << 'SMARTD' && chmod 0755 "$1/usr/sbin/smartd"
+#!/bin/sh
+echo "$*" > /smartd.ran
+[ "$*" = '-q onecheck -c -' ] || { echo "stand-in: arguments: $*"; exit 1; }
+bad() { echo "$1"; echo 'Configuration file <stdin> has fatal syntax errors.'; exit 2; }
+echo 'Opened configuration file <stdin>'
+n=0
+# no -r: a \ at a line's end joins the next one, as in smartd.conf
+while read dev words; do
+	n=$((n + 1))
+	case $dev in '' | '#'*) continue ;; DEVICESCAN) break ;; esac
+	set -- ${words%%#*}
+	[ $# -gt 0 ] || echo "Drive: $dev, implied '-a' Directive on line $n of file <stdin>"
+	while [ $# -gt 0 ]; do
+		case $1 in
+		-a | -H | -f | -t) shift ;;
+		-d | -n | -s | -m | -M | -W | -o | -S | -l)
+			[ $# -gt 1 ] || bad "File <stdin> line $n (drive $dev): Missing argument to $1 Directive"
+			shift 2 ;;
+		*) bad "File <stdin> line $n (drive $dev): unknown Directive: $1" ;;
+		esac
+	done
+done
+: > /smartd.disks
+exit 17
+SMARTD
 }
 hexof() { od -An -v -tx1 "$1" | tr -s ' \n' '  ' | sed 's/^ //; s/ $//'; }
 want_bytes() { # VALUE: efivar_set's bytes for VALUE, as hexof prints them

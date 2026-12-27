@@ -14,12 +14,13 @@ mkbase() {
 	# /root is alpine-baselayout's (0700); rootfs/ has none since R171
 	mkdir -p "$1/root" && chmod 0700 "$1/root"
 	chown -R 0:0 "$1/etc" "$1/root" "$1/usr" "$1/mnt"
-	# what the apk packages bring and the modules need: smartd's init script, nfs-utils' daemons
+	# what the apk packages bring and the modules need: smartd and its init script, nfs-utils' daemons
 	mkdir -p "$1/usr/sbin"
 	for _x in etc/init.d/smartd usr/sbin/rpc.nfsd usr/sbin/rpc.mountd usr/sbin/exportfs; do
 		: > "$1/$_x"
 		chmod 0755 "$1/$_x"
 	done
+	fx_smartd "$1" || return 1
 	mkdir -p "$1/usr/share/zoneinfo" "$1/usr/share/toweros" "$1/etc/init.d"
 	echo utc > "$1/usr/share/zoneinfo/UTC"
 	cp -a "$ROOT/modules" "$1/usr/share/toweros/modules"
