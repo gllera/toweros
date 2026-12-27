@@ -307,7 +307,7 @@ while read dev words; do
 		-d | -n | -s | -m | -M | -W | -o | -S | -l)
 			[ $# -gt 1 ] || bad "File <stdin> line $n (drive $dev): Missing argument to $1 Directive"
 			shift 2 ;;
-		*) bad "File <stdin> line $n (drive $dev): unknown Directive: $1" ;;
+		*) bad "File <stdin> line $n (drive $dev): unknown Directive: $1"; shift ;;
 		esac
 	done
 done

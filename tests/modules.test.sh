@@ -1366,9 +1366,36 @@ for l in 'DEVICESCAN' '\t DEVICESCAN -a' '/dev/x -a\nDEVICESCAN -m root' '\\\nDE
 	check '  its line' eq "$(cat "$W/out")" 'check: FAIL module smartd: smartd.conf has DEVICESCAN'
 	check '  and smartd is not run' test ! -e "$SR/smartd.ran"
 done
-rm -f "$SR/usr/sbin/smartd"
-check 'no smartd that answers: rc 1' eq "$(smck "$D1\n$D2\n")" 1
-check '  and says so' grep -q '^check: FAIL module smartd: smartd did not judge smartd.conf: .' "$W/out"
+check 'a device option that is not in the file (a site'"'"'s own smartd.conf): rc 1' eq "$(smck "$D1\n")" 1
+check '  its line' eq "$(cat "$W/out")" "check: FAIL module smartd: smartd.conf lacks: $D2"
+# a list that names no disk, which smartd would read and then watch nothing
+mkrecs "$W/nodisk" '[module smartd]
+device = DEFAULT -a -m root
+device = #/dev/sda -a'
+printf '# one\n  DEFAULT -a -m root\nDEFAULT\n\t#/dev/sda -a\nDEFAULT -a -m root\n#/dev/sda -a\n' > "$SR/etc/smartd.conf"
+mod_checks "$W/nodisk" smartd "$UM/smartd" "$SR" > "$W/out"
+check 'only DEFAULT lines and comments: rc 1' [ $? -eq 1 ]
+check '  its line' eq "$(cat "$W/out")" 'check: FAIL module smartd: smartd.conf names no disk'
+# another smartd's words: what decides is where it stops, which two files of the check's own must show first. When they
+# cannot, the file is not judged, and the build goes on
+SD=$SR/usr/sbin/smartd
+cp "$SD" "$W/smartd.sh"
+sed -i -e 's/unknown Directive:/no such word,/' -e 's/File <stdin> line/<stdin>:/' -e 's/has fatal syntax errors/is bad/' "$SD"
+check 'reworded: good lines: rc 0, silent' eq "$(smck "$D1\n$D2\n" 2>&1):$(cat "$W/out")" 0:
+check 'reworded: a wrong word: rc 1' eq "$(smck "$D1\n$D2\n/dev/x -Z\n")" 1
+check '  with what smartd said' grep -q '^check: FAIL module smartd: .*: 5 (drive /dev/x): no such word, -Z' "$W/out"
+SMNOTE='layer: NOTE: module smartd: this smartd does not show where it stops reading, so smartd.conf is not judged: see its lines in the log'
+for w in 'exits without a word:1a\exit 2' 'keeps the word to itself:s/ Directive: $1"/ Directive"/' 'goes on after an error:s/; exit 2; }$/; }/'; do
+	cp "$W/smartd.sh" "$SD"
+	sed -i "${w#*:}" "$SD"
+	check "a smartd that ${w%%:*}: the stand-in is edited" not cmp -s "$W/smartd.sh" "$SD"
+	check '  good lines: rc 0 with the NOTE' eq "$(smck "$D1\n$D2\n" 2>&1)$(cat "$W/out")" "$SMNOTE
+0"
+	check '  a wrong word: the same' eq "$(smck "$D1\n$D2 -Z\n$D2\n" 2>&1)$(cat "$W/out")" "$SMNOTE
+0"
+done
+rm -f "$SD"
+check 'no smartd: rc 1' eq "$(smck "$D1\n$D2\n" 2>&1):$(cat "$W/out")" '1:check: FAIL module smartd: no /usr/sbin/smartd'
 # vm-backup's: every replica's command is in a line cron runs, wherever a site's own rootfs/etc/crontabs/root puts it.
 # cronck LINES: mod_checks vm-backup on a root whose crontab is LINES (printf %b); its rc, its lines in $W/out
 CV=$W/cronroot
