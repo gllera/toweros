@@ -3,9 +3,11 @@
 # block-special nodes under $TW_DEV (mknod: root in a container) with /dev/disk/by-id links and a $TW_SYS/class/block
 # tree (partitions, holders); zpool, zfs and blkid are stubs: `zpool list` and `zpool import` print
 # $T/stub/zpool.{list,import} (list NAME: its line, else 1), `zpool create -n` exits $T/stub/zpool.n.rc (its stderr
-# zpool.n.err), a real one adds its pool to zpool.list or fails when $T/stub/zpool.fail.<pool> exists, `zfs list` knows the
-# lines of $T/stub/zfs.list, zfs create of DS fails when $T/stub/zfs.fail.<DS with / as _> exists, blkid -p finds a
-# signature on DEV when $T/stub/sig.<its kernel name> exists.
+# zpool.n.err), a real one adds its pool to zpool.list or fails when $T/stub/zpool.fail.<pool> exists, `zfs list DS`
+# knows the lines of $T/stub/zfs.list and `zfs list … name,refer POOL` prints them (snapshots with -t all alone), each
+# with 98304 bytes or its own $T/stub/zfs.refer.<DS with / as _>; the commands that make something read their stdin
+# whole, as any may; zfs create of DS fails when $T/stub/zfs.fail.<DS with / as _> exists, blkid -p finds a signature on
+# DEV when $T/stub/sig.<its kernel name> exists.
 # $T/stub/bad.<kernel name> holds the offset of a byte of DEV that does not read: blkid -p then exits 2, as util-linux's
 # does (its code for "nothing found" too), and dd's output ends before it.
 # The image's $TW_SHARE/state-mounts (world: the base's three state datasets and samba's [dataset]) names the
@@ -61,12 +63,18 @@ world() {
 "import -d") cat "'"$T"'/stub/zpool.import" 2> /dev/null; exit 1 ;;
 "create -n") [ -f "'"$T"'/stub/zpool.n.rc" ] && { cat "$T/stub/zpool.n.err" 2> /dev/null || echo "invalid vdev specification"; } >&2 && { exit "$(cat "'"$T"'/stub/zpool.n.rc")"; }; exit 0 ;;
 "create -o") for a; do case $a in nvme | hdd) p=$a ;; esac; done
-	[ ! -e "$T/stub/zpool.fail.$p" ] || exit 1; echo "$p" >> "$T/stub/zpool.list" ;;
+	cat > /dev/null; [ ! -e "$T/stub/zpool.fail.$p" ] || exit 1; echo "$p" >> "$T/stub/zpool.list" ;;
 *) exit 9 ;;
 esac'
 	stub zfs 'case $1 in
-create) for a; do ds=$a; done; [ -e "'"$T"'/stub/zfs.fail.$(echo "$ds" | tr / _)" ] && exit 1; exit 0 ;;
-list) for a; do ds=$a; done; grep -qx "$ds" "$T/stub/zfs.list" ;;
+create) cat > /dev/null; for a; do ds=$a; done; [ -e "'"$T"'/stub/zfs.fail.$(echo "$ds" | tr / _)" ] && exit 1; exit 0 ;;
+list) for a; do ds=$a; done
+	case "$*" in *name,refer*) ;; *) grep -qx "$ds" "$T/stub/zfs.list"; exit ;; esac
+	while IFS= read -r l; do
+		case "$l $*" in *@*" -t all "*) ;; *@*) continue ;; esac
+		case $l in "$ds" | "$ds"[/@]*) printf "%s\t%s\n" "$l" "$(cat "$T/stub/zfs.refer.$(echo "$l" | tr / _)" 2> /dev/null || echo 98304)" ;; esac
+	done < "$T/stub/zfs.list"
+	;;
 esac'
 	stub blkid '[ "$1" = -p ] || exit 4; n=$(readlink -f "$2"); n=${n##*/}; [ ! -e "'"$T"'/stub/bad.$n" ] || exit 2
 [ -e "'"$T"'/stub/sig.$n" ] && { echo "$2: PTTYPE=gpt"; exit 0; }; exit 2'
@@ -233,10 +241,37 @@ there hdd
 echo hdd >> "$T/stub/zfs.list"
 run_init --yes --hdd "$HD"
 check 'hdd without its dataset' err_has 'it lacks hdd/backups/toweros, as after a tower-init cut short: while nothing is on it, zpool destroy hdd,'
+echo hdd/backups >> "$T/stub/zfs.list"
+run_init --yes --hdd "$HD"
+check '...with hdd/backups made' err_has 'zpool destroy hdd,'
 : > "$T/stub/zfs.list"
 run_init --yes --nvme "$NV"
 check 'a pool that cannot be asked (suspended)' refused 'pool nvme is imported'
 check '...no word of destroying it' not err_has destroy
+
+t cut-short-in-use # a pool that something is on, or that was made otherwise: never a word of destroying it
+world
+# in_use POOL VDEVS: refused, with the missing datasets as the one way out
+in_use() {
+	run_init --yes "--$1" "$2"
+	refused "pool $1 is imported" && err_has ': make its missing datasets by hand (the head of' && ! err_has destroy && ! err_has wipefs
+}
+there nvme hdd
+for ds in nvme/vms/a nvme/vms@a nvme/sys/mine 'nvme/vms/a b' nvme/sysx nvme/vm; do
+	printf '%s\n' nvme nvme/vms nvme/sys nvme/sys/qemu "$ds" > "$T/stub/zfs.list"
+	check "an nvme with $ds" in_use nvme "$NV"
+done
+printf '%s\n' hdd hdd/backups > "$T/stub/zfs.list"
+echo 60000000 > "$T/stub/zfs.refer.hdd"
+check 'an hdd with files in it' in_use hdd "$HD"
+rm "$T/stub/zfs.refer.hdd"
+echo 1048576 > "$T/stub/zfs.refer.hdd_backups"
+check '...in hdd/backups' in_use hdd "$HD"
+echo 1048575 > "$T/stub/zfs.refer.hdd_backups"
+run_init --yes --hdd "$HD"
+check 'less than 1 MiB is an empty one, whatever its vdevs' err_has 'zpool destroy hdd,'
+stub zfs 'for a; do ds=$a; done; [ "$ds" = hdd ] && case "$*" in *name,refer*) exit 1 ;; esac; [ "$ds" = hdd ]'
+check 'its datasets cannot be listed' in_use hdd "$HD"
 
 # ================================================================ one pool of the two: the other is never touched
 # nvme's disks died and were replaced, hdd is as it was
@@ -279,6 +314,14 @@ check 'no nvme at all' refused 'no pool nvme is imported'
 on_disk 'nvme ONLINE'
 run_init --yes --hdd "$HD"
 check 'nvme not imported' refused 'no pool nvme is imported'
+
+t near-names # a pool whose name only holds one of the two is neither
+world
+there nvme xhdd hdd2
+on_disk 'hdd.old ONLINE'
+printf '%s\n' nvme nvme/sys/log > "$T/stub/zfs.list"
+run_init --dry-run --hdd "$HD"
+check 'hdd2 is not hdd' eq "$rc" 0
 
 t bad-word
 world
@@ -340,6 +383,8 @@ run_init --dry-run --nvme "$TW_DEV/vdb"
 check 'a kernel name whose device has a link' eq "$rc" 0
 run_init --dry-run --nvme "$TW_DEV/sdd1"
 check 'a partition with a link of its own' eq "$rc" 0
+run_init --dry-run --nvme "$TW_DEV/sdd"
+check 'its disk, which has none' refused "$TW_DEV/sdd ($TW_DEV/sdd) has no link"
 rm "$ID/ata-Z-part1"
 byid ata-Z sdd
 run_init --dry-run --nvme "$TW_DEV/sdd1"

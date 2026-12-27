@@ -88,6 +88,15 @@ pools=$(zpool list -H -o name 2> /dev/null)
 importable=$(zpool import -d "$TW_DEV/disk/by-id" 2> /dev/null | sed -n 's/^[[:space:]]*pool:[[:space:]]*//p')
 imported() { printf '%s\n' "$pools" | grep -qx "$1"; }
 importable() { printf '%s\n' "$importable" | grep -qx "$1"; }
+# as_made POOL: it holds what a run of tower-init makes in it and nothing else: no other dataset, volume or snapshot,
+# and none that refers to 1 MiB (an empty one refers to some 100 KiB, 300 on a wide raidz)
+as_made() {
+	# shellcheck disable=SC2086 # state is a word list
+	case $1 in nvme) _own="nvme nvme/vms nvme/sys$(printf ' nvme/sys/%s' $state)" ;; *) _own="hdd hdd/backups" ;; esac
+	zfs list -H -p -r -t all -o name,refer "$1" 2> /dev/null | awk -F '\t' -v own=" $_own " '
+		!index(own, " " $1 " ") || $2 >= 1048576 { other = 1 }
+		END { exit other || !NR }'
+}
 for p in ${nvme:+nvme} ${hdd:+hdd}; do
 	way= # what to do instead
 	[ -z "$nvme" ] || [ -z "$hdd" ] || way="; leave --$p out to make the other pool alone"
@@ -95,7 +104,12 @@ for p in ${nvme:+nvme} ${hdd:+hdd}; do
 		# a run cut short is known by the last dataset it makes on every host; never of a pool that does not answer
 		case $p in nvme) last=nvme/sys/log ;; *) last=hdd/backups/toweros ;; esac
 		if tw_zfs_has "$p" && ! tw_zfs_has "$last"; then
-			way="; it lacks $last, as after a tower-init cut short: while nothing is on it, zpool destroy $p, wipefs -a its disks, then run tower-init again; else make its missing datasets by hand (the head of /usr/local/sbin/tower-init lists them)"
+			way="make its missing datasets by hand (the head of /usr/local/sbin/tower-init lists them)"
+			if as_made "$p"; then
+				way="; it lacks $last, as after a tower-init cut short: while nothing is on it, zpool destroy $p, wipefs -a its disks, then run tower-init again; else $way"
+			else
+				way="; it lacks $last: $way"
+			fi
 		fi
 		refuse "pool $p is imported: it exists, and tower-init never makes a pool again$way"
 	fi
