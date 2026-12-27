@@ -116,8 +116,8 @@ The parser's errors look like `sysconf: system.conf:12: not 'key = value'`. The 
 
 ## Value types
 
-Every key has a type. A value that does not match is refused with `'VALUE' is not TYPE`; for an ssh key the line goes on
-to say what is wrong with it. All hexadecimal is lowercase.
+Every key has a type. A value that does not match is refused with `'VALUE' is not TYPE`; for an ssh key, a number of
+bytes and a replica's blanks the line goes on to say what is wrong with it. All hexadecimal is lowercase.
 
 | Type | Accepts | Example |
 |---|---|---|
@@ -129,7 +129,8 @@ to say what is wrong with it. All hexadecimal is lowercase.
 | `tz` | A zone name from the image's zoneinfo: segments of letters, digits and `_ + -` joined by `/`. A name the image has no file for is refused at build time. | `America/Sao_Paulo` |
 | `enum:a,b` | Exactly one of the listed words. | `a` |
 | `words` | One or more words separated by single spaces. | `ahci xhci_pci` |
-| `uint` | Digits only. | `4294967296` |
+| `uint` | Digits only. | `60` |
+| `bytes` | A number of bytes: digits only, with no 0 before it (the kernel would read it as octal, or refuse it), at most 18446744073709551615. | `4294967296` |
 | `pciids` | One or more `vendor:device` pairs, four lowercase hex digits each, separated by single spaces. | `ffff:0001 ffff:0002` |
 | `bdfs` | One or more PCI addresses `domain:bus:slot.function`, separated by single spaces. | `0000:03:00.0 0000:03:00.1` |
 | `bdf` | One PCI address. The function is 0 to 7. | `0000:02:00.0` |
@@ -142,7 +143,7 @@ to say what is wrong with it. All hexadecimal is lowercase.
 | `addrport` | An IPv4 address, `:` and a port 1 to 65535. | `192.0.2.20:45876` |
 | `account` | A user name (lowercase letters, digits, `_` and `-`, up to 32, not starting with a digit or `-`), `:` and a numeric uid. | `share:1001` |
 | `dataset` | A ZFS dataset name with at least one `/`. | `pool/vms/disk0` |
-| `replica` | Two datasets joined by ` -> `. Only a name after the first `/` may hold a space. | `pool/vms/Disk 1 -> backup/vms/Disk 1` |
+| `replica` | Two datasets joined by ` -> `, with one blank on each side. Only a name after the first `/` may hold a space. | `pool/vms/Disk 1 -> backup/vms/Disk 1` |
 
 ## Sections and keys
 
@@ -216,8 +217,8 @@ Without `[zfs]`, or with no key in it, the file is not written.
 
 | Key | Need | Card | Type | Default | What it does |
 |---|---|---|---|---|---|
-| `arc-max` | optional | one | `uint` | none | Becomes `zfs_arc_max=VALUE`, in bytes. |
-| `arc-min` | optional | one | `uint` | none | Becomes `zfs_arc_min=VALUE`, in bytes. |
+| `arc-max` | optional | one | `bytes` | none | Becomes `zfs_arc_max=VALUE`, in bytes. |
+| `arc-min` | optional | one | `bytes` | none | Becomes `zfs_arc_min=VALUE`, in bytes. |
 | `option` | optional | list | `zfsopt` | none | Each value is copied as it is, for example `zfs_prefetch_disable=1`. |
 
 ### [pool NAME]

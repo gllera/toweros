@@ -21,8 +21,8 @@ ids = optional one pciids
 bdfs = optional one bdfs
 usb-bdf = optional one bdf
 [zfs]
-arc-max = optional one uint
-arc-min = optional one uint
+arc-max = optional one bytes
+arc-min = optional one bytes
 option = optional list zfsopt
 [pool *]
 vdevs = optional one text

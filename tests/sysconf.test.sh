@@ -68,6 +68,7 @@ check 'schema: an instance kind line' eq "$(grep -c '^nic	yes	-	' "$T/d")" 1
 check 'schema: module has no keys' eq "$(grep -c '^module	' "$T/d")" 1
 check 'schema: required one' eq "$(grep '^host	no	ip4	' "$T/d")" 'host	no	ip4	required	one	ip4cidr-or-dhcp	'
 check 'schema: optional list' eq "$(grep '^host	no	dns	' "$T/d")" 'host	no	dns	optional	list	ip4	'
+check 'schema: arc-max and arc-min are bytes' eq "$(grep '^zfs	no	arc-' "$T/d" | cut -f3-6 | tr '\t\n' ' /')" 'arc-max optional one bytes/arc-min optional one bytes/'
 check 'schema: instance key' eq "$(grep '^nic	yes	mac	' "$T/d" | cut -f4-6 | tr '\t' ' ')" 'required one mac'
 printf '[host]\nname = optional one\n' > "$T/bad.schema"
 check 'schema: a short declaration is refused' not sc_decls_schema "$T/bad.schema" > /dev/null 2>&1
@@ -94,7 +95,8 @@ ok mac 02:00:00:aa:bb:cc; no mac 02:00:00:AA:BB:CC; no mac 02:00:00:aa:bb; no ma
 ok bdf 0000:03:00.0; ok bdf 00af:ff:1f.7; no bdf 0000:01:00.8; no bdf 000:01:00.0; no bdf 0000:01:00:0
 ok bdfs '0000:03:00.0'; ok bdfs '0000:03:00.0 0000:03:00.1'; no bdfs '0000:03:00.0  0000:03:00.1'; no bdfs '0000:03:00.0 x'; no bdfs ''
 ok pciids '10de:2705'; ok pciids '10de:2705 10de:22bb'; no pciids '10de:27'; no pciids '10de:2705,10de:22bb'
-ok uint 0; ok uint 8589934592; no uint -1; no uint 1.5; no uint ''; no uint 1k
+ok uint 0; ok uint 8589934592; no uint -1; no uint 1.5; no uint ''; no uint 1k; ok uint 007
+ok bytes 0; ok bytes 8589934592; ok bytes 18446744073709551615; no bytes '' 2> /dev/null
 ok day 1; ok day 28; ok day 15; no day 0; no day 29; no day 01; no day 100
 ok words a; ok words 'a b c'; no words 'a  b'
 no words ''; no words ' a'; no words 'a '
@@ -110,6 +112,11 @@ why() { # why TYPE VALUE TEXT: refused, and stderr says TEXT
 	check "type $1 not '$2'" [ "$rc" -ne 0 ]
 	check "  saying '$3'" grep -qF -e "$3" "$T/e"
 }
+# bytes, [zfs] arc-max's and arc-min's: a number the zfs module takes at its load, as the site wrote it. Measured on the
+# image's: 08589934592 and anything above 2^64 - 1 fail the load (no pool then), 010 loads as octal, 8
+for v in 08589934592 010 0100000000000 -1 1.5 8G 0x10 ' 1' 18446744073709551616 28446744073709551615 100000000000000000000 99999999999999999999999999; do
+	why bytes "$v" 'write the number of bytes in digits, no 0 before it, at most 18446744073709551615'
+done
 for AWK in 'busybox awk' mawk gawk original-awk awk; do
 	command -v "${AWK%% *}" > /dev/null 2>&1 || continue
 	TW_AWK=$AWK
@@ -169,6 +176,9 @@ done
 unset TW_AWK
 ok dataset nvme/vms; ok dataset 'nvme/vms/win 11/disk0'; ok dataset hdd/backups/a.b:c-d_e; no dataset nvme; no dataset 'nvme /x'; no dataset /nvme/x; no dataset 'nvme//x'
 ok replica 'nvme/vms/vm1 -> hdd/backups/vms/vm1'; ok replica 'nvme/vms/win 11/disk0 -> hdd/backups/vms/win 11/disk0'; no replica 'nvme/vms/vm1'; no replica 'nvme/vms/vm1 -> hdd'; no replica 'nvme/vms/vm1->hdd/b'
+# a second blank beside the -> would be the last of SRC's name, a dataset there is none of
+for v in 'nvme/vms/vm1  -> hdd/b/vm1' 'nvme/vms/vm1 ->  hdd/b/vm1'; do why replica "$v" 'one blank on each side of the ->'; done
+ok replica 'nvme/vms/win  11/disk0 -> hdd/b/win  11'
 ok tz America/New_York; ok tz UTC; ok tz Etc/GMT+1; ok tz America/Argentina/Buenos_Aires; no tz /UTC; no tz 'America/ New_York'; no tz America/; no tz ''
 ok account share:1002; ok account _x-y:0; no account Share:1; no account share; no account share:; no account share:x
 ok enum:smoke,none smoke; ok enum:smoke,none none; no enum:smoke,none smok; no enum:smoke,none 'smoke,none'; no enum:smoke,none ''; no enum:smoke,none None

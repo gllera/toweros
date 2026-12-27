@@ -23,8 +23,9 @@
 #                             joined by "|"), same format, the kind being "module MODNAME" (instance "no"): append
 #                             them to the schema's declarations and sc_validate finds them under [module MODNAME].
 # sc_type_ok TYPE VALUE       rc 0 when VALUE is of TYPE (hostname ip4 ip4cidr ip4cidr-or-dhcp addrport mac bdf bdfs
-#                             pciids uint day words text path zfsopt authkey pubkey dataset replica tz account
-#                             enum:a,b,..); for a bad authkey or pubkey, why on stderr
+#                             pciids uint bytes day words text path zfsopt authkey pubkey dataset replica tz account
+#                             enum:a,b,..); for a bad authkey, pubkey or bytes, or blanks beside a replica's ->, why
+#                             on stderr
 # sc_name_ok KIND NAME        rc 0 when NAME is a good instance name of KIND (a module.conf's [dataset NAME] too:
 #                             nvme/sys/<one name>)
 # sc_validate RECS DECLS LABEL   rc 0, or rc 2 and one stderr line per problem, "LABEL: [kind name] key: MESSAGE"
@@ -241,13 +242,29 @@ sc_type_ok() {
 	bdfs) _s_re="$_s_bdf( $_s_bdf)*" ;;
 	pciids) _s_re='[0-9a-f]{4}:[0-9a-f]{4}( [0-9a-f]{4}:[0-9a-f]{4})*' ;;
 	uint) _s_re='[0-9]+' ;;
+	bytes)
+		# as the zfs module reads it at its load (measured): a 0 before it makes it octal, or with an 8 or a 9 in it
+		# fails the load, as a number above 2^64 - 1 does
+		case $2 in
+		'' | *[!0-9]* | 0?* | ?????????????????????*) ;;
+		????????????????????) expr "x$2" '>' x18446744073709551615 > /dev/null || return 0 ;;
+		*) return 0 ;;
+		esac
+		echo 'write the number of bytes in digits, no 0 before it, at most 18446744073709551615' >&2
+		return 1
+		;;
 	day) _s_re='([1-9]|1[0-9]|2[0-8])' ;;
 	words) _s_re='[^ ]+( [^ ]+)*' ;;
 	text) _s_re='.+' ;;
 	path) _s_re='/.*' ;;
 	zfsopt) _s_re='zfs_[a-z0-9_]+=[0-9]+' ;;
 	dataset) _s_re=$_s_ds ;;
-	replica) _s_re="$_s_ds -> $_s_ds" ;;
+	replica)
+		case $2 in
+		*'  -> '* | *' ->  '*) echo 'one blank on each side of the ->: a second would be part of a name' >&2; return 1 ;;
+		esac
+		_s_re="$_s_ds -> $_s_ds"
+		;;
 	tz) _s_re='[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*' ;;
 	account) _s_re='[a-z_][a-z0-9_-]{0,31}:[0-9]+' ;;
 	authkey | pubkey) _sc_key "$1" "$2"; return ;;
