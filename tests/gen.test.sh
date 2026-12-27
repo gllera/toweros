@@ -1265,6 +1265,20 @@ exit 1'
 	export TW_GEN_LAYER_BUILD
 }
 meminfo() { printf 'MemTotal:        8000000 kB\nMemAvailable:    %s kB\n' "$1" > "$TW_PROC/meminfo"; }
+# arcstats SIZE C_MIN EVICTABLE: the ZFS cache's kstat, each in KiB (the file's bytes): EVICTABLE over the four lists that
+# hold data, beside what no build may count, the ghost lists' and the dirty data (anon)
+arcstats() {
+	mkdir -p "$TW_PROC/spl/kstat/zfs"
+	{
+		printf '9 1 0x01 147 39984 5227646181 303385847632\nname                            type data\n'
+		printf '%-31s 4    %s\n' c $(($1 * 1024)) c_min $(($2 * 1024)) c_max 7516192768 size $(($1 * 1024)) \
+			anon_size 268435456 anon_evictable_data 0 \
+			mru_size $(($1 * 512)) mru_evictable_data $(($3 * 1024 - 3072)) mru_evictable_metadata 1024 \
+			mru_ghost_size 536870912 mru_ghost_evictable_data 536870912 mru_ghost_evictable_metadata 0 \
+			mfu_size $(($1 * 512)) mfu_evictable_data 1024 mfu_evictable_metadata 1024 \
+			mfu_ghost_size 536870912 mfu_ghost_evictable_data 536870912 mfu_ghost_evictable_metadata 0
+	} > "$TW_PROC/spl/kstat/zfs/arcstats"
+}
 # gb ARGS…: gen_build in a shell of its own (lib.sh, then gen.sh): rc in $rc, stdout and stderr in $T/work/{out,err};
 # the stick as it was before in $T/work/before
 gb() {
@@ -1363,6 +1377,60 @@ bworld
 TW_GEN_MIN_MEM_KB=4000001 build
 check 'refused: under TW_GEN_MIN_MEM_KB' \
 	brefused 'not enough memory for a layer build: 4000000 KiB available, 4000001 KiB needed'
+t build-warm-cache
+# the ZFS cache of a host that has run for a while fills what its guests leave, and MemAvailable does not count it: a
+# build counts what the cache gives back, its size over its own floor (c_min)
+bworld
+meminfo 356724
+arcstats 1848810 90677 1800000
+build
+check 'built' eq "$rc" 0
+check 'nothing said of it' eq "$(cat "$T/work/err")" ''
+t build-warm-cache-short
+bworld
+meminfo 300000
+arcstats 839252 90677 800000
+build
+check 'one KiB short, the cache counted: refused, saying both' brefused \
+	'not enough memory for a layer build: 300000 KiB available and 748575 KiB the ZFS cache can give back, 1048576 KiB needed$'
+arcstats 839253 90677 800000
+build
+check 'the last KiB there: built' eq "$rc" 0
+t build-cache-not-given-back
+# only what the cache can give back now: not its floor, not what is dirty or in use (its lists say what they can evict)
+bworld
+meminfo 1048575
+arcstats 90677 90677 80000
+build
+check 'at its floor: nothing counted' \
+	brefused 'not enough memory for a layer build: 1048575 KiB available, 1048576 KiB needed$'
+meminfo 400000
+echo garbage > "$TW_PROC/spl/kstat/zfs/arcstats"
+build
+check 'a kstat that does not read: nothing counted' \
+	brefused 'not enough memory for a layer build: 400000 KiB available, 1048576 KiB needed$'
+arcstats 1848810 90677 648575
+build
+check 'what it can evict, when that is less' brefused \
+	'not enough memory for a layer build: 400000 KiB available and 648575 KiB the ZFS cache can give back, 1048576 KiB needed$'
+arcstats 1848810 90677 648576
+build
+check '...enough: built' eq "$rc" 0
+t build-cache-floor
+# the cache gives back only once memory is short: a quarter of what a build needs is there before that, whatever the
+# cache holds. The refusal names the cache, the way to lower it now, to where MemAvailable is twice that quarter (its
+# size less 2 * 262144 - 262143 KiB, in bytes), and the setting
+bworld
+meminfo 262143
+arcstats 4000000 90677 3900000
+build
+check 'refused' brefused 'not enough memory for a layer build: 262143 KiB available, 262144 KiB needed before the ZFS cache gives back any of its 3900000 KiB: lower the cache (echo 3827563520 > /sys/module/zfs/parameters/zfs_arc_max), wait a few seconds and try again; \[zfs\] arc-max in system.conf keeps it lower at every boot$'
+meminfo 999
+TW_GEN_MIN_MEM_KB=4000 build
+check 'a quarter of TW_GEN_MIN_MEM_KB' brefused '999 KiB available, 1000 KiB needed before the ZFS cache'
+meminfo 262144
+build
+check 'a quarter there: built' eq "$rc" 0
 t build-sizes
 # R3's warnings as the build box gives them (lib.sh's layer_sizes): the layer's own size, and the base and the layer
 # as the RAM root; a warning, never a refusal

@@ -41,9 +41,10 @@ build box (it needs `/dev/kvm` and Docker, and takes minutes), and keeps the res
 - **The machine:** x86_64 with UEFI and Secure Boot off (the stick's boot loader, systemd-boot, is unsigned), one wired
   NIC, a disk for the `nvme` pool, and optionally disks for the `hdd` pool. Updates need `hdd`: it holds their files
   and the VM disk replicas. It needs at least 1 GiB of free RAM to build your settings on the machine itself
-  (`tower-config`, `tower-update`), on top of the RAM its guests use; the base itself runs from RAM too. It takes its
-  time from NTS servers over TCP 4460 alone: on a network that blocks them it gets none, which `chronyc -n sources`
-  shows (no server marked `^*`); then name servers it can reach in a `rootfs/etc/chrony/chrony.conf` of your site's.
+  (`tower-config`, `tower-update`), on top of the RAM its guests use (what the ZFS cache can give back counts as free:
+  `docs/operations.md`, "Not enough memory for a build"); the base itself runs from RAM too. It takes its time from NTS
+  servers over TCP 4460 alone: on a network that blocks them it gets none, which `chronyc -n sources` shows (no server
+  marked `^*`); then name servers it can reach in a `rootfs/etc/chrony/chrony.conf` of your site's.
 - **A USB stick** of 2 GiB or more, in a USB port of any version. towerOS looks for its stick on USB alone. To run it
   in a VM, attach the stick's image as a USB disk: from a SATA, SCSI, NVMe or virtio disk the kernel starts, but the
   boot never finishes.

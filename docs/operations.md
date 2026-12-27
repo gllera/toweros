@@ -32,6 +32,19 @@ your copy merges upstream's new lock: the manifest's `# builder` line records th
 bytes are not the locked builder's, so two such builds of one commit may differ. A drift of any other builder package
 only warns.
 
+## Not enough memory for a build
+
+`tower-config edit`, `boot` and `switch` and tower-update build in RAM, and refuse before they start when a build could
+take memory from a running VM. A build takes about 560 MiB. It needs 1 GiB: what Linux counts as available
+(`MemAvailable` in `/proc/meminfo`) plus what the ZFS cache can give back, since the cache fills the RAM that the guests
+leave. The refusal says both numbers; stop a VM, and try again.
+
+256 MiB of it must be available before the cache gives any back, which it does only once memory is short. On a small
+host whose cache is full that can be missing. The refusal then says `… KiB needed before the ZFS cache gives back any of
+its … KiB`, with the command that lowers the cache at once (`echo <bytes> > /sys/module/zfs/parameters/zfs_arc_max`):
+run it, wait some five seconds and try again. It holds until the next boot; `arc-max` in `[zfs]` of `system.conf` keeps
+the cache lower for good.
+
 ## tower-config in full
 
 - `tower-config edit [FILE]` edits `site/FILE`, `system.conf` by default, the way visudo does: you edit a copy in

@@ -120,8 +120,11 @@
 #   --check  a check build (tower-config edit's: does the site build on the base?), whose layer no generation takes:
 #            its line says so, naming no id ("check build on BASE: the layer builds (no generation is made)"), in place
 #            of "built the layer of GENID on BASE into OUTDIR"
-#   In order: the checks (usage, the base, the site, OUTDIR, then MemAvailable in $TW_PROC/meminfo at least
-#   TW_GEN_MIN_MEM_KB: the base unpacked and layer-build's copy of it are both in RAM); then, in a scratch dir under
+#   In order: the checks (usage, the base, the site, OUTDIR, then the memory: the base unpacked and layer-build's copy
+#   of it are both in RAM, 562 MiB measured, up to 626 with guests and a bulk write beside it. MemAvailable in
+#   $TW_PROC/meminfo plus what the ZFS cache gives back (_gen_arc) is at least TW_GEN_MIN_MEM_KB; MemAvailable alone is
+#   at least a quarter of it, as the cache gives back only once memory is short, and an OOM kill meanwhile would take a
+#   guest: it was measured to begin within 0.35 s, in which a build takes 245 MiB at most); then, in a scratch dir under
 #   TW_SCRATCH, removed on every exit (HUP, INT, QUIT and TERM included: they end the build with 129, 130, 131 or
 #   143, a QUIT once layer-build has ended, as a new busybox sh ignores it): the site copied (gen_site_copy), the
 #   base's rootfs.cpio.zst unpacked; when the base is not the running one (lib.sh's gen_base of booted_id; no id read,
@@ -686,6 +689,15 @@ _gen_scratch() {
 	mkdir -p "$_gs_r" && s=$(mktemp -d "$_gs_r/$1.XXXXXX")
 }
 
+# _gen_arc: "GIVES SIZE", in KiB: what the ZFS cache (the ARC, which MemAvailable leaves out) gives back when memory is
+# short, and its size. GIVES is its size over c_min, the least it shrinks to, and never more than its lists can evict
+# now (dirty and used buffers are on none). "0 0" when its kstat does not read
+_gen_arc() {
+	awk '$1 == "size" { z = $3 } $1 == "c_min" { m = $3 } $1 ~ /^m[rf]u_evictable_/ { e += $3 }
+		END { g = z - m; if (e < g) g = e; if (g < 0) g = 0; printf "%d %d\n", g / 1024, z / 1024 }' \
+		"$TW_PROC/spl/kstat/zfs/arcstats" 2> /dev/null || echo 0 0
+}
+
 gen_build() (
 	# as in gen_install, a write to a dead stdout (a dropped session without a tty) must not end the run, here before
 	# the scratch is removed. layer-build inherits the ignored PIPE, as it would from tower-update, which ignores it too.
@@ -711,7 +723,14 @@ gen_build() (
 	min=${TW_GEN_MIN_MEM_KB:-1048576}
 	mem=$(awk '$1 == "MemAvailable:" { print $2; exit }' "$TW_PROC/meminfo" 2> /dev/null)
 	case $mem in '' | *[!0-9]*) _gen_refuse "cannot read MemAvailable in $TW_PROC/meminfo" ;; esac
-	[ "$mem" -ge "$min" ] || _gen_refuse "not enough memory for a layer build: $mem KiB available, $min KiB needed"
+	arc=$(_gen_arc)
+	arcz=${arc#* } arc=${arc% *} now=$((min / 4))
+	w="$mem KiB available"
+	[ "$arc" -eq 0 ] || w="$w and $arc KiB the ZFS cache can give back"
+	[ $((mem + arc)) -ge "$min" ] || _gen_refuse "not enough memory for a layer build: $w, $min KiB needed"
+	# the cache lowered by what makes MemAvailable twice the quarter: above its own floor, as arc is min less mem or more
+	[ "$mem" -ge "$now" ] ||
+		_gen_refuse "not enough memory for a layer build: $mem KiB available, $now KiB needed before the ZFS cache gives back any of its $arc KiB: lower the cache (echo $(((arcz + mem - 2 * now) * 1024)) > /sys/module/zfs/parameters/zfs_arc_max), wait a few seconds and try again; [zfs] arc-max in system.conf keeps it lower at every boot"
 
 	_gen_scratch gen-build || _gen_fail "cannot make a scratch dir under $_gs_r"
 	r=$s/root
