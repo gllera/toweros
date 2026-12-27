@@ -233,9 +233,11 @@ virsh define /root/guest-a.xml && virsh start guest-a
 
 The empty disk boots nothing, so the ISO boots; once the guest is installed, the disk boots first. A console listens on
 loopback only: reach it through an ssh tunnel to the VNC port `virsh vncdisplay guest-a` names. To bring a definition
-from another host, run it through `prep-xml.sh IN.xml > OUT.xml`, which makes the emulator path, the video and the
-console fit towerOS, or says what to change by hand (a SPICE console becomes VNC, virtio video VGA: `docs/design.md`
-§3.13); its disks' paths and its network are yours to fit. Set `autostart` with `virsh autostart guest-a`.
+from another host, run it on towerOS through `prep-xml.sh IN.xml > OUT.xml`, which makes the emulator path, the video
+and the console fit (a SPICE console becomes VNC, virtio video VGA). It refuses what is yours to choose and says what to
+write: a machine type this QEMU does not have, another distribution's UEFI files (without them the guest loses its saved
+boot entries) and more (`docs/design.md` §3.13). The disks' paths and the network it does not look at. Set `autostart`
+with `virsh autostart guest-a`.
 
 ## 6. Update to a new base
 

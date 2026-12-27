@@ -5,9 +5,11 @@
 # without a websocket. The image's QEMU has no SPICE, so a SPICE console becomes a VNC one with the same listen (its
 # ports and SPICE's own elements go), SPICE's channels, USB redirections and smartcards go, and its audio is `none`.
 # Every other byte stays.
-# What the image's libvirt would then still not define, or QEMU not start, is refused, the line on stderr: other SPICE,
-# USB redirection and smartcards; video of another model, with virtio's driver options, or a second one; a second VNC
-# console; another distribution's machine type. The rest is not looked at: firmware, disks' paths, networks.
+# What the image's libvirt would then still not define, or QEMU not start, is refused, the lines and what to write on
+# stderr: other SPICE, RDP, USB redirection and smartcards; video of another model, with virtio's driver options, or a
+# second one; a second VNC console; a machine type this host's QEMU does not list (run it on towerOS); UEFI files (a
+# <loader>, an <nvram template=>) of another distribution, whose cure costs the guest its saved boot entries, so that it
+# is the owner's to choose. Disks' paths and networks are not looked at.
 # Consoles stay on loopback (an allow-list, checked on every <graphics> and <listen> tag, each of several on one line,
 # whitespace allowed around an attribute's =; the addresses over each such tag's whole line, so that a raw '>' inside
 # an attribute's value hides none): a listen address of 0.0.0.0 (VNC) or `localhost` is rewritten to
@@ -15,9 +17,11 @@
 # type='none'> (a local unix socket, no listener). Any other address (a LAN or IPv6 address, `::`, `::1`), <listen
 # type='network'>, a SPICE or other graphics element that listens beyond loopback, or a <graphics>/<listen> tag that
 # spans lines is refused: exit 2, the offending line on stderr. A SPICE one is judged as it came, before it becomes VNC.
-# busybox sed and grep only. The result is printed only when every validation passes; otherwise stdout stays empty,
+# busybox sed and grep only, and QEMU's own list of its machines. The result is printed only when every validation passes; otherwise stdout stays empty,
 # the reason goes to stderr and the exit status is 1 (2 for the console refusal above). Idempotent: prep of prep =
 # prep. The output keeps the input's trailing newlines (or their absence) exactly.
+# Environment, tests only: TW_QEMU (default the emulator path) the QEMU asked for its machine types; one that does not
+# answer judges none.
 
 EMU=/usr/bin/qemu-system-x86_64
 
@@ -105,14 +109,12 @@ out=$(printf '%s' "$out" | sed -E \
 out=${out%x}
 nl='
 '
-# left LINES WHY: refused with the first of LINES, none when LINES is empty
+# left LINES WHY: refused with WHY and LINES, unless LINES is empty
 left() {
-	[ -n "$1" ] || return 0
-	el=${1%%"$nl"*}
-	die "$in: $2: ${el#"${el%%[![:space:]]*}"}"
+	[ -z "$1" ] || die "$in: $2:$nl$1"
 }
-left "$(printf '%s' "$out" | grep -E "type[[:space:]]*=[[:space:]]*['\"]spice|<(redirdev|smartcard)([[:space:]/>]|$)")" \
-	"the image's QEMU has no SPICE, USB redirection or smartcards: remove it (make a console <graphics type='vnc' listen='127.0.0.1'/>, a serial port type='pty')"
+left "$(printf '%s' "$out" | grep -E "type[[:space:]]*=[[:space:]]*['\"](spice|rdp['\"])|<(redirdev|smartcard)([[:space:]/>]|$)")" \
+	"the image's QEMU has no SPICE, RDP, USB redirection or smartcards: remove it (make a console <graphics type='vnc' listen='127.0.0.1'/>, a serial port type='pty')"
 n=$(count "<graphics type='vnc'")
 [ "$n" -le 1 ] || die "$in: $n VNC consoles (a SPICE one becomes VNC), of which QEMU takes one: remove the others"
 # each <video> element's lines, one that is on a single line too
@@ -122,7 +124,23 @@ left "$(printf '%s' "$vid" | grep -oE '<(model|driver)([[:space:]][^>]*)?(>|$)' 
 	"video the image's QEMU does not have: make it <video><model type='vga'/></video>"
 n=$(printf '%s' "$vid" | grep -cE '<video[[:space:]>]')
 [ "$n" -le 1 ] || die "$in: $n <video> devices: the image's QEMU has no model for a second one, remove it"
-left "$(printf '%s' "$out" | grep -E "<type [^>]*machine='pc-(q35|i440fx)-[^0-9']")" \
-	"another distribution's machine type: write machine='q35', or machine='pc' when it is an i440fx one"
+case $vid in *ramfb*'<address '*) die "$in: ramfb video takes no address: delete the <address> line of <video>" ;; esac
+m=$(printf '%s' "$out" | sed -n "s/.*<type [^>]*machine='\([^']*\)'.*/\1/p")
+ms=$("${TW_QEMU:-$EMU}" -machine help 2> /dev/null)
+case "$nl$ms" in "$nl" | *"$nl$m "*) ;; *)
+	[ -z "$m" ] || die "$in: the image's QEMU has no machine type '$m': write machine='q35' (machine='pc' for an i440fx one), or the nearest that $EMU -machine help lists" ;;
+esac
+# UEFI: with <os firmware=> libvirt takes only a file its own list has, QEMU's; without, any the image has or the owner's
+# own, outside /usr
+own='/usr/share/qemu/edk2-(x86_64-code|x86_64-secure-code|i386-vars)\.fd'
+fw=$(printf '%s' "$out" | grep -oE "<loader[^>]*>[^<]+|<nvram[^>]* template='[^']*'")
+osfw=
+if ! printf '%s' "$out" | grep -qE '<os[[:space:]][^>]*firmware='; then
+	own="$own|/usr/share/OVMF/OVMF(_CODE|_VARS)?\.fd|/usr/share/qemu/bios[^/]*\.bin"
+	fw=$(printf '%s' "$fw" | grep -E "(>|template=')/usr/")
+	osfw=", write <os firmware='efi'>"
+fi
+left "$(printf '%s' "$fw" | grep -Ev "(>|template=')($own)'?\$")" \
+	"UEFI files that do not work with this image: delete the <loader> and <nvram> lines$osfw, and libvirt picks the image's own; the guest loses its saved boot entries: if it does not start by itself, pick its loader once in the firmware's setup"
 
 printf '%s' "$out"

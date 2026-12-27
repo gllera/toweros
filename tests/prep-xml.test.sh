@@ -16,6 +16,25 @@ OLDPATH=/usr/libexec/qemu-kvm # the fixtures' emulator: another host's
 OLDEMU="<emulator>$OLDPATH</emulator>"
 VGA="<model type='vga' vram='16384' heads='1' primary='yes'/>"
 
+# the QEMU the script asks for its machine types: a few of the image's, as `-machine help` prints them
+TW_QEMU=$T/qemu
+export TW_QEMU
+cat > "$TW_QEMU" <<'EOF'
+#!/bin/sh
+[ "$*" = '-machine help' ] || exit 1
+cat <<'LIST'
+Supported machines are:
+pc                   Standard PC (i440FX + PIIX, 1996) (alias of pc-i440fx-11.0)
+pc-i440fx-11.0       Standard PC (i440FX + PIIX, 1996) (default)
+pc-i440fx-9.1        Standard PC (i440FX + PIIX, 1996)
+q35                  Standard PC (Q35 + ICH9, 2009) (alias of pc-q35-11.0)
+pc-q35-10.0          Standard PC (Q35 + ICH9, 2009)
+pc-q35-9.2           Standard PC (Q35 + ICH9, 2009)
+pc-q35-5.1           Standard PC (Q35 + ICH9, 2009) (deprecated)
+LIST
+EOF
+chmod +x "$TW_QEMU"
+
 # prep IN: runs the script; stdout -> $W/out, stderr -> $W/err, status -> $W/rc
 prep() {
 	sh "$P" "$@" > "$W/out" 2> "$W/err"
@@ -202,8 +221,67 @@ stopped 'virtio video on one line with its <video>' "s|^    <video>|    <video><
 stopped 'a driver of virtio video' "s|^    <video>|&\n      <driver iommu='on'/>|" "<driver iommu='on'/>"
 stopped 'video of another hypervisor' "s|<model type='virtio' heads|<model type='xen' heads|" "<model type='xen'"
 stopped 'a second video device' "s|^    </video>|&\n    <video>\n      <model type='virtio' heads='1'/>\n    </video>|" '2 <video> devices'
-stopped "another distribution's q35" 's|pc-q35-10.0|pc-q35-noble|' "machine='q35'"
-stopped "another distribution's i440fx" 's|pc-q35-10.0|pc-i440fx-rhel7.6.0|' "machine='pc'"
+stopped 'an RDP console' "s|<graphics type='spice'.*|<graphics type='rdp' autoport='yes'>|" "<graphics type='rdp'"
+stopped 'ramfb with an address' "s|<model type='virtio' heads.*|<model type='ramfb'/>|" "delete the <address> line"
+edit 'ramfb without one' "s|<model type='virtio' heads.*|<model type='ramfb'/>|; /slot='0x01' function='0x0'/d"
+check 'ramfb without one: passes' ok_run
+
+# ================================================================ machine types: what the image's QEMU lists
+t machine
+for m in pc-q35-noble pc-i440fx-rhel7.6.0 pc-q35-4.2 pc-q35-9.0+pve1 pc-q35-10 q35-10.0; do
+	stopped "machine $m" "s|pc-q35-10.0|$m|" "no machine type '$m': write machine='q35'"
+done
+for m in q35 pc pc-q35-5.1; do
+	edit "machine $m" "s|pc-q35-10.0|$m|"
+	check "machine $m: passes" ok_run
+done
+edit 'no machine' "s| machine='pc-q35-10.0'||"
+check 'no machine: passes (libvirt picks one)' ok_run
+TW_QEMU=$T/no-qemu
+edit 'no QEMU to ask' 's|pc-q35-10.0|pc-q35-noble|'
+check 'no QEMU to ask: the machine is not judged' ok_run
+TW_QEMU=$T/qemu
+
+# ================================================================ UEFI: the image's own files, or libvirt's pick
+t uefi
+VARS=/var/lib/libvirt/qemu/nvram/vm4_VARS.fd # the guest's own
+QCODE=/usr/share/qemu/edk2-x86_64-code.fd QVARS=/usr/share/qemu/edk2-i386-vars.fd
+OCODE=/usr/share/OVMF/OVMF_CODE.fd OVARS=/usr/share/OVMF/OVMF_VARS.fd
+# uefi ATTR LINE...: the guest with <os ATTR> and the lines after its <type>
+uefi() {
+	at=$1; shift
+	printf '    %s\n' "$@" > "$W/fw"
+	sed -e "s|<os>|<os$at>|" -e "/<type arch=/r $W/fw" "$in" > "$W/x.xml"
+	prep "$W/x.xml"
+}
+loader() { echo "<loader readonly='yes' type='pflash' format='raw'>$1</loader>"; }
+nvram() { echo "<nvram template='$1' templateFormat='raw' format='raw'>$VARS</nvram>"; }
+E=" firmware='efi'"
+fwbad() { # NAME ATTR LINE...: refused, each of the lines named, and what to do
+	nm=$1; shift
+	uefi "$@"
+	check "$nm -> rc 1, empty stdout" fail_run
+	check "$nm: says to delete both lines, and what goes" grep -q 'delete the <loader> and <nvram> lines.*boot entries' "$W/err"
+	shift
+	for l; do check "$nm: names ${l%% *}" grep -qF -- "${l%%.fd*}.fd" "$W/err"; done
+}
+fwok() { nm=$1; shift; uefi "$@"; check "$nm -> passes" ok_run; check "$nm -> kept as it is" eq "$(grep -cxF -f "$W/fw" "$W/out")" "$(($# - 1))"; }
+fwbad 'firmware=efi with the files of Debian' "$E" "$(loader /usr/share/OVMF/OVMF_CODE_4M.fd)" "$(nvram /usr/share/OVMF/OVMF_VARS_4M.fd)"
+check '  no word on <os> then' not grep -q 'write <os firmware' "$W/err"
+fwbad 'the same files, no firmware=' '' "$(loader /usr/share/OVMF/OVMF_CODE_4M.fd)" "$(nvram /usr/share/OVMF/OVMF_VARS_4M.fd)"
+check '  <os firmware> named, or the guest would start on BIOS' grep -q "write <os firmware='efi'>" "$W/err"
+fwbad 'no firmware=, no template' '' "$(loader /usr/share/edk2/ovmf/OVMF_CODE.fd)"
+fwbad 'a foreign template beside a loader of the image' '' "$(nvram /usr/share/OVMF/OVMF_VARS.ms.fd)"
+fwbad 'firmware=efi, a template alone' "$E" "$(nvram /usr/share/OVMF/OVMF_VARS_4M.fd)"
+fwbad 'firmware=efi with OVMF of the image, which libvirt does not know by that' "$E" "$(loader $OCODE)" "$(nvram $OVARS)"
+fwok 'the files of the image' '' "$(loader $OCODE)" "$(nvram $OVARS)"
+fwok 'the files of the image, no template' '' "$(loader $OCODE)" "<nvram>$VARS</nvram>"
+fwok "QEMU's of the image" '' "$(loader $QCODE)" "$(nvram $QVARS)"
+fwok "firmware=efi with QEMU's of the image" "$E" "$(loader $QCODE)" "$(nvram $QVARS)"
+fwok 'firmware=efi with the secure one' "$E" "$(loader /usr/share/qemu/edk2-x86_64-secure-code.fd)" "$(nvram $QVARS)"
+fwok 'firmware=efi, nothing named' "$E" "<loader secure='no'/>" "<nvram>$VARS</nvram>"
+fwok "a loader of the owner's, outside /usr" '' "$(loader /mnt/nvme/fw/code.fd)" "$(nvram /mnt/nvme/fw/vars.fd)"
+fwok 'BIOS by its file' '' "<loader type='rom'>/usr/share/qemu/bios-256k.bin</loader>"
 edit 'one-line VGA video' "/<video>/,/<\/video>/d; s|^    <disk type='file' device='disk'>|    <video><model type='vga'/></video>\n&|"
 check 'one-line VGA video, a virtio interface after it: passes' ok_run
 check '...both kept' eq "$(grep -c "^    <video><model type='vga'/></video>\$\|^      <model type='virtio'/>\$" "$W/out")" 2
