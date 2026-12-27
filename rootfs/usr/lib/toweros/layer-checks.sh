@@ -7,8 +7,15 @@
 # unless both hold.
 #
 # layer_run_checks RECS ROOT MODLIST SITEDIR   every check of a built layer, in order: layer_checks RECS ROOT, each
-#   module's of MODLIST (mod_resolve's lines; mod_checks), then SITEDIR/checks.sh's as "site" when it exists. Their
-#   lines on stdout; rc the number of those calls that failed (0: all passed).
+#   module's of MODLIST (mod_resolve's lines; mod_checks), then SITEDIR/checks.sh's as "site" when it exists, then
+#   layer_names SITEDIR. Their lines on stdout; rc the number of those calls that failed (0: all passed).
+#
+# layer_names SITEDIR   no name in the site, which the stick holds in site/, is one its FAT cannot hold: one with a
+#   control character or one of : * ? " < > |, one that ends in a dot or a blank, one beside another that differs in its
+#   case alone (each fails with the image's vfat; the builder's mtools too, but for a dot after another dot or a blank,
+#   which it writes and no host can then read). Not what mtools alone cannot write (con, é), as a host's site may have
+#   it: mkstick.sh names those. A tab, a newline and a backslash are layer_diff's. One "check: FAIL layer: …" line each
+#   on stdout. rc 0 none, 1 at least one.
 #
 # layer_checks RECS ROOT   RECS is sc_parse's records of the site's system.conf; ROOT the staged (or unpacked) root.
 #   (a) render_own into an empty dir: every file it writes equals ROOT's, byte for byte
@@ -120,7 +127,22 @@ layer_run_checks() {
 		mod_checks "$1" "$_lrc_m" "$_lrc_d" "$2" || _lrc_n=$((_lrc_n + 1))
 	done < "$3"
 	[ ! -f "$4/checks.sh" ] || mod_checks "$1" site "$4" "$2" site || _lrc_n=$((_lrc_n + 1))
+	layer_names "$4" || _lrc_n=$((_lrc_n + 1))
 	return "$_lrc_n"
+}
+
+layer_names() {
+	! (cd "$1" && find .) | sed -n 's|^\./||p' | LC_ALL=C sort | LC_ALL=C awk '
+		function no(why) { print "check: FAIL layer: the stick\047s FAT cannot hold the name " $0 why }
+		{
+			base = $0
+			sub(/.*\//, "", base)
+			id = substr($0, 1, length($0) - length(base)) tolower(base)
+			if (base ~ /[:*?"<>|\001-\010\013-\037]/) no(": it has one of : * ? \" < > | or a control character")
+			else if (base ~ /[. ]$/) no(": it ends in a dot or a blank")
+			else if (id in seen) no(" beside " seen[id] ": they differ in their case alone")
+			else seen[id] = $0
+		}' | grep .
 }
 
 # _lc_plain REL: REL under the root is not a link and no parent of it leads out of the root (a link would make a

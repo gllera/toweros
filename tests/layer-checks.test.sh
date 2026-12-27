@@ -488,4 +488,29 @@ lb > "$T/o" 2> "$T/e"
 check "a site module's service: in the set, rc 0" [ $? -eq 0 ] || sed 's/^/    /' "$T/o" "$T/e"
 rm -f "$SH_/runlevels" "$SH_/order.expect"
 
+t site-names
+# the site is copied to the stick, whose FAT holds no such name (the image's kernel and the builder's mtools, tried
+# with each): refused, naming the file, before a stick or a host's edit fails on it
+name_refused() { # NAME WHY: rootfs/etc/n/NAME
+	mkbase; mksite; mkdir -p "$SITE/rootfs/etc/n"
+	echo x > "$SITE/rootfs/etc/n/$1"
+	refused_with "the stick's FAT cannot hold the name rootfs/etc/n/$1: $2"
+}
+for n in 'a:b' 'a*b' 'a?b' 'a"b' 'a<b' 'a>b' 'a|b' "$(printf 'a\001b')" "$(printf 'a\033b')"; do
+	check "a file named $n" name_refused "$n" 'it has one of : * ? " < > | or a control character'
+done
+for n in x. x.. 'x ' ' ' ...; do check "a file named '$n'" name_refused "$n" 'it ends in a dot or a blank'; done
+mkbase; mksite; mkdir -p "$SITE/rootfs/etc/n/Foo" "$SITE/rootfs/etc/n/foo"
+check 'two names that differ in their case alone' \
+	refused_with "the stick's FAT cannot hold the name rootfs/etc/n/foo beside rootfs/etc/n/Foo: they differ in their case alone"
+mkbase; mksite; mkdir -p "$SITE/modules/m:x"; echo x > "$SITE/modules/m:x/notes"
+check 'anywhere in the site, a directory too' refused_with "the stick's FAT cannot hold the name modules/m:x: it has one of"
+mkbase; mksite; mkdir -p "$SITE/rootfs/etc/n/Foo" "$SITE/rootfs/etc/N2/foo"
+# names it holds, on a host at least, where a site may have them already: con and é mtools alone cannot write
+for n in "it's" 'a b' ' x' .hid ..x 'a,b;c[d]e=f+g~h' 'a%b&c$d`e@f#g!h^i{j}(k)' -x con aux.conf é naïve.cfg 日本 "$(printf 'a\177b')" Foo/x Foo/X2; do
+	echo x > "$SITE/rootfs/etc/n/$n"
+done
+lb > "$T/o" 2> "$T/e"
+check 'every other name builds: rc 0' [ $? -eq 0 ] || sed 's/^/    /' "$T/o" "$T/e"
+
 finish

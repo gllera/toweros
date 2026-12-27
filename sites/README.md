@@ -508,6 +508,10 @@ A mode in `perms` does not make a file secret. The site directory is kept in git
 - Files the layer changes under `/dev`, `/proc`, `/sys`, `/run` and `/tmp` are refused.
 - A path whose name holds a tab, a newline or a backslash is refused, and so is a link whose target holds a space,
   a tab or a newline: the layer's records are lines of fields separated by spaces.
+- A name the stick's FAT cannot hold is refused, anywhere in the site directory (`the stick's FAT cannot hold the name
+  …`): one with a control character or one of `: * ? " < > |`, one that ends in a dot or a space, and one beside another
+  that differs only in upper and lower case. The build's own FAT tools (mtools) cannot write a few more, `con` or `é`
+  among them: the build fails naming the file, and a host, where such a file works, takes it.
 - A base file with more than one hard link may not be changed: unpacking the layer would write through the link.
 - A path may not change type when a directory is on either side (a directory becoming a file or a link, or the
   reverse): unpacking the layer cannot replace a directory.
@@ -651,6 +655,7 @@ Whatever the site, the build checks that the built root matches `system.conf`:
 - no two vm-backup `replica` lines bring different SRCs to one DST (the second would fail every night), and none has its
   SRC as its DST. One SRC with two DSTs, a DST under its SRC and a line given twice get a `layer: NOTE` that says what
   to expect;
+- every name in the site directory is one the stick can hold;
 - every module's `[fetch]` file, enabled or not, is in place with its pinned hash, its mode and owner root;
 - the root holds no `man` or `share/doc` path;
 - what every site keeps, as the build checks the base (a site's `rootfs/` that changes it fails): `/init`, the inittab,

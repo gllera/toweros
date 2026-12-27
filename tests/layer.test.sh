@@ -231,7 +231,7 @@ etc/udev/udev.conf etc/udev/hwdb.bin usr/lib/udev/rules.d/99-site.rules usr/loca
 usr/lib/udev/hwdb.bin etc/timezone etc/fstab usr/share/toweros/bootstrap-modules
 lib/firmware/site.fw usr/libexec/toweros/early usr/libexec/toweros/import-hdd etc/rc.conf etc/zfs/vdev_id.conf
 etc/rc.conf.d/site.conf etc/conf.d/networking etc/conf.d/networking.default etc/conf.d/zfs-import-hdd.sysinit
-etc/conf.d/toweros-early. etc/init.d/tower-state.x etc/conf.d/tower-state'
+etc/conf.d/toweros-early.x etc/init.d/tower-state.x etc/conf.d/tower-state'
 BO_OFF='etc/sysctl.d/99-site.conf lib/sysctl.d/site.conf usr/lib/sysctl.d/site.conf etc/udev/hwdb.d/site.hwdb
 usr/lib/udev/hwdb.d/site.hwdb lib/udev/rules.d/99-site.rules usr/local/etc/modprobe.d/site.conf
 usr/lib/firmware/site.fw usr/lib/udev/site-helper etc/modules.bak usr/share/toweros/site.list
