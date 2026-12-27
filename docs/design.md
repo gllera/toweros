@@ -848,14 +848,14 @@ shutdown waited out with the locks held. Log: `/var/log/toweros/reboot.log`. `--
 
 ### 3.13 `prep-xml.sh` (`usr/local/sbin/prep-xml.sh IN.xml > OUT.xml`)
 
-busybox sed on a `virsh dumpxml` written for another host. It rewrites the emulator (any path), QXL and virtio video
-(VGA), VNC's listen and, the image's QEMU having no SPICE, a SPICE console (VNC, same listen) and its audio (`none`);
-SPICE's channels, USB redirections and smartcards go. What `virsh define` or a start would still refuse is refused, exit
-1, saying what to write: other video or a second one, a second VNC, a machine type QEMU does not list, UEFI files the
-image lacks (the cure loses the guest's boot entries), `0.0.0.0`, `/mnt/user/`, `websocket=`. **Consoles stay on
+busybox sed on a `virsh dumpxml` of another host. It rewrites the emulator (any path), QXL and virtio video (VGA), VNC's
+listen and, the image's QEMU having no SPICE, a SPICE console (VNC, same listen) and its audio (`none`); SPICE's
+channels, USB redirections and smartcards go. What `virsh define` or a start still refuses is refused, exit 1, saying
+what to write: other video or a second one, a second VNC, a machine type QEMU does not list, UEFI files or enrolled
+Secure Boot keys the image lacks (the cure loses the guest's), `0.0.0.0`, `/mnt/user/`, `websocket=`. **Consoles stay on
 loopback (R179):** each `<graphics>` and `<listen>` tag, SPICE's too, is held to an allow-list: `0.0.0.0` (VNC) and
 `localhost` become `127.0.0.1`; then no address, `127.0.0.1`, or a `socket` or `none` listen pass. Any other address, a
-`network` listen, a double-quoted attribute or a tag that spans lines is refused, exit 2. Refused, stdout is empty.
+`network` listen, a double-quoted attribute or a tag that spans lines is refused, exit 2. A refusal prints no XML.
 
 ### 3.14 tower-health towerOS facts, stick re-read and a monitor's rules
 

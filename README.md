@@ -236,8 +236,8 @@ loopback only: reach it through an ssh tunnel to the VNC port `virsh vncdisplay 
 from another host, run it on towerOS through `prep-xml.sh IN.xml > OUT.xml`, which makes the emulator path, the video
 and the console fit (a SPICE console becomes VNC, virtio video VGA). It refuses what is yours to choose and says what to
 write: a machine type this QEMU does not have, another distribution's UEFI files (without them the guest loses its saved
-boot entries) and more (`docs/design.md` §3.13). The disks' paths and the network it does not look at. Set `autostart`
-with `virsh autostart guest-a`.
+boot entries), Secure Boot with enrolled keys (the image has none) and more (`docs/design.md` §3.13). The disks' paths
+and the network it does not look at. Set `autostart` with `virsh autostart guest-a`.
 
 ## 6. Update to a new base
 

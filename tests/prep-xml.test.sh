@@ -239,7 +239,11 @@ edit 'no machine' "s| machine='pc-q35-10.0'||"
 check 'no machine: passes (libvirt picks one)' ok_run
 TW_QEMU=$T/no-qemu
 edit 'no QEMU to ask' 's|pc-q35-10.0|pc-q35-noble|'
-check 'no QEMU to ask: the machine is not judged' ok_run
+check 'no QEMU to ask: rc 0, the definition printed' eq "$(rc):$(grep -c "machine='pc-q35-noble'" "$W/out")" 0:1
+check '  and stderr says that the machine type was not checked' eq "$(cat "$W/err")" \
+	"prep-xml: NOTE: no QEMU at /usr/bin/qemu-system-x86_64 to ask: machine type 'pc-q35-noble' is not checked (run this on the host)"
+edit 'no QEMU, no machine' "s| machine='pc-q35-10.0'||"
+check 'no QEMU to ask and no machine type: silent' ok_run
 TW_QEMU=$T/qemu
 
 # ================================================================ UEFI: the image's own files, or libvirt's pick
@@ -261,7 +265,7 @@ fwbad() { # NAME ATTR LINE...: refused, each of the lines named, and what to do
 	nm=$1; shift
 	uefi "$@"
 	check "$nm -> rc 1, empty stdout" fail_run
-	check "$nm: says to delete both lines, and what goes" grep -q 'delete the <loader> and <nvram> lines.*boot entries' "$W/err"
+	check "$nm: says to delete both, and what goes" grep -q 'delete the <loader> and <nvram> elements.*boot entries' "$W/err"
 	shift
 	for l; do check "$nm: names ${l%% *}" grep -qF -- "${l%%.fd*}.fd" "$W/err"; done
 }
@@ -274,6 +278,24 @@ fwbad 'no firmware=, no template' '' "$(loader /usr/share/edk2/ovmf/OVMF_CODE.fd
 fwbad 'a foreign template beside a loader of the image' '' "$(nvram /usr/share/OVMF/OVMF_VARS.ms.fd)"
 fwbad 'firmware=efi, a template alone' "$E" "$(nvram /usr/share/OVMF/OVMF_VARS_4M.fd)"
 fwbad 'firmware=efi with OVMF of the image, which libvirt does not know by that' "$E" "$(loader $OCODE)" "$(nvram $OVARS)"
+# Secure Boot with the keys enrolled: no firmware of the image has them, whatever the loader
+KEYS="<feature enabled='yes' name='enrolled-keys'/>"
+keysbad() { # NAME LINE...: refused, the keys' line named, and which one to delete
+	nm=$1; shift
+	uefi "$E" "$@"
+	check "$nm -> rc 1, empty stdout" fail_run
+	check "$nm: names the line" grep -qF "$KEYS" "$W/err"
+	check "$nm: says to delete it, and why" \
+		grep -q "delete the <feature enabled='yes' name='enrolled-keys'/> line: .* no firmware with Secure Boot keys enrolled" "$W/err"
+}
+SB="<feature enabled='yes' name='secure-boot'/>"
+keysbad 'enrolled keys, no file named' '<firmware>' "$KEYS" "$SB" '</firmware>'
+check '  nothing said of files' not grep -q '<loader>' "$W/err"
+keysbad "enrolled keys with the secure one" '<firmware>' "$KEYS" "$SB" '</firmware>' "$(loader /usr/share/qemu/edk2-x86_64-secure-code.fd)"
+keysbad 'enrolled keys and the files of Debian' '<firmware>' "$KEYS" "$SB" '</firmware>' "$(loader /usr/share/OVMF/OVMF_CODE_4M.ms.fd)" "$(nvram /usr/share/OVMF/OVMF_VARS_4M.ms.fd)"
+check '  one message: the files and their cure too' eq "$(grep -c 'delete the <loader> and <nvram> elements.*delete the <feature' "$W/err"):$(grep -c 'OVMF_CODE_4M.ms.fd\|OVMF_VARS_4M.ms.fd' "$W/err")" 1:2
+fwok 'Secure Boot, no enrolled keys' "$E" '<firmware>' "<feature enabled='no' name='enrolled-keys'/>" "$SB" '</firmware>'
+fwok 'Secure Boot, the keys not named' "$E" '<firmware>' "$SB" '</firmware>'
 fwok 'the files of the image' '' "$(loader $OCODE)" "$(nvram $OVARS)"
 fwok 'the files of the image, no template' '' "$(loader $OCODE)" "<nvram>$VARS</nvram>"
 fwok "QEMU's of the image" '' "$(loader $QCODE)" "$(nvram $QVARS)"
@@ -282,6 +304,21 @@ fwok 'firmware=efi with the secure one' "$E" "$(loader /usr/share/qemu/edk2-x86_
 fwok 'firmware=efi, nothing named' "$E" "<loader secure='no'/>" "<nvram>$VARS</nvram>"
 fwok "a loader of the owner's, outside /usr" '' "$(loader /mnt/nvme/fw/code.fd)" "$(nvram /mnt/nvme/fw/vars.fd)"
 fwok 'BIOS by its file' '' "<loader type='rom'>/usr/share/qemu/bios-256k.bin</loader>"
+fwok 'the qboot of the image' '' "<loader type='rom'>/usr/share/qemu/qboot.rom</loader>"
+fwbad "a rom that is another distribution's UEFI" '' "<loader type='rom'>/usr/share/ovmf/OVMF.fd</loader>"
+biosbad() { # NAME ATTR [LINE]: a BIOS guest, refused with its own cure, never UEFI's
+	nm=$1 at=$2; shift 2
+	uefi "$at" "$@"
+	check "$nm -> rc 1, empty stdout" fail_run
+	check "$nm: its own cure" grep -q "delete the <loader> line, and firmware='bios' if <os> has it" "$W/err"
+	check "$nm: no word of UEFI" not grep -q 'efi\|nvram' "$W/err"
+}
+biosbad 'a BIOS by the file of another distribution' '' "<loader type='rom'>/usr/share/seabios/bios-256k.bin</loader>"
+check '  the line named' grep -qF "<loader type='rom'>/usr/share/seabios/bios-256k.bin" "$W/err"
+biosbad 'the same, no type' '' '<loader>/usr/share/seabios/bios.bin</loader>'
+biosbad 'firmware=bios, for which libvirt finds no file' " firmware='bios'"
+check '  the line named' grep -qF "<os firmware='bios'>" "$W/err"
+biosbad 'firmware=bios with a file of the image' " firmware='bios'" "<loader type='rom'>/usr/share/qemu/bios-256k.bin</loader>"
 edit 'one-line VGA video' "/<video>/,/<\/video>/d; s|^    <disk type='file' device='disk'>|    <video><model type='vga'/></video>\n&|"
 check 'one-line VGA video, a virtio interface after it: passes' ok_run
 check '...both kept' eq "$(grep -c "^    <video><model type='vga'/></video>\$\|^      <model type='virtio'/>\$" "$W/out")" 2
