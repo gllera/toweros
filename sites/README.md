@@ -648,6 +648,9 @@ Whatever the site, the build checks that the built root matches `system.conf`:
 - `sshd_config` holds the lines above and keeps password login off, as sshd reads it (the first line of a keyword);
 - root's `authorized_keys` is exactly the `key` lines, at the right modes;
 - each pool's scrub line and the time zone's file are in place;
+- no two vm-backup `replica` lines bring different SRCs to one DST (the second would fail every night), and none has its
+  SRC as its DST. One SRC with two DSTs, a DST under its SRC and a line given twice get a `layer: NOTE` that says what
+  to expect;
 - every module's `[fetch]` file, enabled or not, is in place with its pinned hash, its mode and owner root;
 - the root holds no `man` or `share/doc` path;
 - what every site keeps, as the build checks the base (a site's `rootfs/` that changes it fails): `/init`, the inittab,

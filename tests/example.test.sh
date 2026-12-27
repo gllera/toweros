@@ -237,6 +237,27 @@ sed '/^\[user root\]$/d' "$EXAMPLE/system.conf" > "$W/noroot.conf"
 sc_parse "$W/noroot.conf" > "$W/noroot.recs"
 check 'no [user root] at all: the same NOTE' eq "$(layer_notes "$W/noroot.recs" 2>&1)" "$NOTE"
 check 'no [user root] at all: layer_refusals passes, silent' eq "$(layer_refusals "$W/noroot.recs" 2>&1; echo "rc $?")" 'rc 0'
+# the VM replicas: a pair that tower-vm-backup refuses every night (seen on real ZFS: rc 2, "no bk- snapshot in common")
+VB='[module vm-backup]\nreplica = nvme/vms/a/disk0 -> hdd/b/a\n'
+check 'replicas: two sources, two targets, one under the other: no line, no NOTE' \
+	eq "$(rf "${VB}replica = nvme/vms/a -> hdd/b\nreplica = nvme/vms/b 1/disk0 -> hdd/b/a b\n" 2>&1)$(rn "$AKEY${VB}replica = nvme/vms/a -> hdd/b\n")" ''
+check 'replicas: one DST for two SRCs: refused, saying why' eq "$(rf "${VB}replica = nvme/vms/b b/disk0 -> hdd/b/a\n" 2>&1; echo "rc $?")" \
+	"check: FAIL layer: [module vm-backup] replica 'nvme/vms/b b/disk0 -> hdd/b/a': hdd/b/a is the replica of nvme/vms/a/disk0 already, and takes no other source's: give each its own
+rc 1"
+check 'replicas: SRC = DST: refused, saying why' eq "$(rf '[module vm-backup]\nreplica = nvme/vms/a -> nvme/vms/a\n' 2>&1)" \
+	"check: FAIL layer: [module vm-backup] replica 'nvme/vms/a -> nvme/vms/a': a dataset cannot be its own replica"
+# what works, but not as one may think: a NOTE each, no refusal
+check 'replicas: one SRC to two DSTs: no refusal' eq "$(rf "${VB}replica = nvme/vms/a/disk0 -> usb/b/a\n" 2>&1; echo "rc $?")" 'rc 0'
+check '... a NOTE, saying why' eq "$(rn "$AKEY${VB}replica = nvme/vms/a/disk0 -> usb/b/a\n")" \
+	"layer: NOTE: [module vm-backup] nvme/vms/a/disk0 has more than one replica: tower-health reports a source once, so the last one's ok hides another's failure"
+check 'replicas: three DSTs: the NOTE once' eq "$(rn "$AKEY${VB}replica = nvme/vms/a/disk0 -> usb/b/a\nreplica = nvme/vms/a/disk0 -> usb/c/a\n" | wc -l | tr -d ' ')" 1
+check 'replicas: one line twice: no refusal' eq "$(rf "${VB}replica = nvme/vms/a/disk0 -> hdd/b/a\n" 2>&1; echo "rc $?")" 'rc 0'
+check '... a NOTE' eq "$(rn "$AKEY${VB}replica = nvme/vms/a/disk0 -> hdd/b/a\n")" \
+	"layer: NOTE: [module vm-backup] replica 'nvme/vms/a/disk0 -> hdd/b/a' is given twice: once is enough"
+check 'replicas: DST under SRC: no refusal' eq "$(rf '[module vm-backup]\nreplica = nvme/vms/a -> nvme/vms/a/r\n' 2>&1; echo "rc $?")" 'rc 0'
+check '... a NOTE, saying why' eq "$(rn "$AKEY"'[module vm-backup]\nreplica = nvme/vms/a -> nvme/vms/a/r\n')" \
+	'layer: NOTE: [module vm-backup] nvme/vms/a/r is under its source nvme/vms/a: it is lost with it (and a zvol takes none)'
+check 'replicas: a DST whose name only starts as SRC does: no NOTE' eq "$(rn "$AKEY"'[module vm-backup]\nreplica = nvme/vms/a -> nvme/vms/ab\n')" ''
 # several at once: (f)'s order, as layer_checks reports them, and layer_checks prints the same lines
 sed -e '/^gw4 = /d' -e 's|^\[pool nvme\]|[user admin]\n[passthrough]\nbdfs = 0000:03:00.0\n[pool nvme]|' "$EXAMPLE/system.conf" > "$W/many.conf"
 sc_parse "$W/many.conf" > "$W/many.recs"

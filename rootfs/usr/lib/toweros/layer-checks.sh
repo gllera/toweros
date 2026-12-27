@@ -97,15 +97,17 @@
 #   [user NAME] other than root); an import key on [pool nvme] or [pool hdd], which the base imports whatever it
 #   says (R209); [passthrough] bdfs without ids (bless's L3 finds bdfs on vfio-pci, and
 #   only ids binds a device to it); a [kernel] cmdline word no entry's options carry (lib.sh's opt_refused, one line
-#   each: gen_install and check.sh class 11 refuse it too, R174). A root with no key is no refusal (layer_notes).
+#   each: gen_install and check.sh class 11 refuse it too, R174); a [module vm-backup] replica that tower-vm-backup
+#   refuses every night (SRC = DST, or a DST that has another SRC). A root with no key is no refusal (layer_notes).
 #   One "check: FAIL layer: MESSAGE" line each on stdout, in that order. rc 0 none, 1 at least one. layer_checks runs
 #   it as its (f); build.sh's preflight runs it (site_validate) before an id is taken, so a refusal costs no build.
 #
 # layer_notes RECS   what this release takes but says, from the records alone: a [pool NAME] but nvme and hdd with no
 #   import key (the base does not import it: one line each, on stderr, R209); root with no key (no `key` in
 #   [user root], or no [user root] at all: sshd lets nobody in) prints "layer: NOTE: [user root] has no key: root logs
-#   in on the console only" on stderr. rc 0. Only build.sh's preflight runs it (site_validate, after layer_refusals
-#   pass), so a build says it once; layer_checks does not.
+#   in on the console only" on stderr; so do a replica's SRC that has another DST too (both are made, but tower-health's
+#   one line a source is the last one's), a DST under its SRC and a replica given twice. rc 0. Only build.sh's preflight
+#   runs it (site_validate, after layer_refusals pass), so a build says it once; layer_checks does not.
 
 _lc_fail() { echo "check: FAIL layer: $*"; _lc_bad=1; }
 
@@ -652,6 +654,16 @@ EOT
 		_lr_m=$(opt_refused "$_lr_w") && _lr_fail "[kernel] cmdline: $_lr_m"
 	done
 	case $_lr_o in *f*) ;; *) set +f ;; esac
+	# the replicas that tower-vm-backup refuses every night: DST exists, with no snapshot of SRC's
+	while IFS= read -r _lr_w; do
+		[ -z "$_lr_w" ] || _lr_fail "[module vm-backup] replica $_lr_w"
+	done <<EOT
+$(sc_get "$_lr_recs" module vm-backup replica | awk '
+	{ i = index($0, " -> "); s = substr($0, 1, i - 1); d = substr($0, i + 4); r = "\047" $0 "\047: " }
+	s == d { print r "a dataset cannot be its own replica"; next }
+	!(d in of) { of[d] = s; next }
+	of[d] != s { print r d " is the replica of " of[d] " already, and takes no other source\047s: give each its own" }')
+EOT
 	return "$_lr_bad"
 }
 
@@ -663,6 +675,14 @@ layer_notes() {
 	done
 	[ -n "$(sc_get "$1" user root key)" ] ||
 		echo "layer: NOTE: [user root] has no key: root logs in on the console only" >&2
+	sc_get "$1" module vm-backup replica | awk '
+	{ i = index($0, " -> "); s = substr($0, 1, i - 1); d = substr($0, i + 4); r = "layer: NOTE: [module vm-backup] " }
+	seen[$0]++ { print r "replica \047" $0 "\047 is given twice: once is enough"; next }
+	index(d, s "/") == 1 { print r d " is under its source " s ": it is lost with it (and a zvol takes none)" }
+	++n[s] == 2 {
+		print r s " has more than one replica: tower-health reports a source once, so the last one\047s ok hides" \
+			" another\047s failure"
+	}' >&2
 	return 0
 }
 
