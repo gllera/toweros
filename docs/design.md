@@ -402,9 +402,9 @@ existing result is printed, exit 0/1, nothing touched.
 12. `TowerOSEarlyFails` deleted (no write when absent; an unrenamed trial's stays: 9b), then `ok`.
 
 **`early_fail`** records the reason, then takes the first branch that matches; **stop** = `/run/toweros.noimport` +
-`/run/toweros.hold`, a console message, rc 1: a maintenance boot with the seed's login, no reboot (busybox has no
-`sulogin` [E5]; `toweros.shell`, typed at sd-boot's menu, is the one way to a shell with no login). Past branch 1 its
-reads and its OneShot write run under a sysrq guard (`tw_sysrq_guard`), which a stop's noimport stands down.
+`/run/toweros.hold`, a console message, rc 1: a maintenance boot, no reboot, with the seed's login, or none before the
+stick is read, said (no `sulogin` [E5]; `toweros.shell`, typed at sd-boot's menu, is the one shell with no login). Past
+branch 1 its reads and OneShot write run under a sysrq guard (`tw_sysrq_guard`), which a stop's noimport stands down.
 1. `toweros.shell`: a root shell on tty1. 2. `stick-ambiguous`: stop (a human removes the copy). 3. A trial:
    `tw_hard_reboot` (burns a try). Before the stick is read (step 7 may yet find the rename lost) it counts too
    (`tw_early_count`, R201), and the 3rd in a row OneShots `entry_after` it, if there is one. 4. `LoaderEntrySelected` ≠

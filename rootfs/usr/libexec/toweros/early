@@ -31,12 +31,19 @@ say() { printf 'toweros-early: %s\n' "$*" >&2; }
 # mounted DIR FSTYPE: DIR is a mount point of FSTYPE in $TW_PROC/mounts
 mounted() { awk -v d="$1" -v t="$2" '$2 == d && $3 == t { f = 1 } END { exit !f }' "$TW_PROC/mounts" 2> /dev/null; }
 
-# stop REASON-TEXT: the maintenance stop (R10): no reboot; noimport + hold; console login with the seed's hash
+# stop REASON-TEXT: the maintenance stop (R10): no reboot; noimport + hold; console login with the seed's hash, or none
+# before the stick is read (step 10 installs it), and the console then says what works
 stop() {
 	touch "$TW_RUN/toweros.noimport" "$TW_RUN/toweros.hold"
 	tw_log early "STOP: $*: maintenance boot (noimport + hold), no reboot"
 	say "STOP: $*"
-	say "maintenance boot: no pools are imported, bless and the backstop are held; log in on the console."
+	say "maintenance boot: no pools are imported, bless and the backstop are held."
+	if [ "$STICK_OK" = 1 ]; then
+		say "log in on the console."
+	else # root is locked and no NIC has its module: the seed's hash and the modloop are on the stick
+		say "nobody can log in: the password is on the stick, which was not read. Fix the cause above, then press" \
+			"Ctrl-Alt-Del or reset the machine. For a root shell, add toweros.shell to the entry's options (e in the boot menu)."
+	fi
 	exit 1
 }
 

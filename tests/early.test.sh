@@ -459,6 +459,8 @@ check 'console names the reason' grep -q 'remove one' "$T/out"
 check 'stop flags created with touch' called_like '^touch .*toweros.noimport'
 check 'early written before the stop flags' called_like '^early-set: touch .*toweros.noimport'
 check 'no mount' not called_like '^mount -t vfat'
+check 'the console sends nobody to a login that no password opens' not grep -q 'log in on the console' "$T/out"
+check '...and says why and what works' grep -q 'nobody can log in.*Ctrl-Alt-Del.*toweros.shell' "$T/out"
 
 t rerun-after-stop
 # OpenRC starts a failed sysinit service again at each later runlevel (boot, default): measured in a booted image,
@@ -606,6 +608,7 @@ check 'early = stick' early_is stick
 check 'stop: no reboot' no_reboot
 check 'stop: noimport + hold' stopped
 check 'the console says that the stick must be on USB' grep -q 'must be on USB' "$T/out"
+check '...and sends nobody to a login' not grep -q 'log in on the console' "$T/out"
 check 'no OneShot' no_oneshot
 
 t selected-not-first-modloop-missing
@@ -619,6 +622,7 @@ check 'early = modloop-missing' early_is modloop-missing
 check 'stop: no reboot' no_reboot
 check 'stop: noimport + hold' stopped
 check 'no OneShot (no ping-pong)' no_oneshot
+check "the seed's password is there: log in on the console" grep -q 'log in on the console' "$T/out"
 
 t no-loaderentries-fallback-stops
 blessed_world "$P" "$N" "$P"
