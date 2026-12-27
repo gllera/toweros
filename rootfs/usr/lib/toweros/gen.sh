@@ -694,7 +694,7 @@ _gen_scratch() {
 # now (dirty and used buffers are on none). "0 0" when its kstat does not read
 _gen_arc() {
 	awk '$1 == "size" { z = $3 } $1 == "c_min" { m = $3 } $1 ~ /^m[rf]u_evictable_/ { e += $3 }
-		END { g = z - m; if (e < g) g = e; if (g < 0) g = 0; printf "%d %d\n", g / 1024, z / 1024 }' \
+		END { g = z - m; if (e < g) g = e; if (g < 0) g = 0; printf "%.0f %.0f\n", g / 1024, z / 1024 }' \
 		"$TW_PROC/spl/kstat/zfs/arcstats" 2> /dev/null || echo 0 0
 }
 

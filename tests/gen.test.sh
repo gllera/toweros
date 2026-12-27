@@ -1423,6 +1423,20 @@ check 'what it can evict, when that is less' brefused \
 arcstats 1848810 90677 648576
 build
 check '...enough: built' eq "$rc" 0
+t build-cache-cold
+# after a boot the cache is far below c_min: it gives nothing back, and takes nothing from what is available
+bworld
+meminfo 1048576
+arcstats 9974 90677 5000
+build
+check '1 GiB available: built' eq "$rc" 0
+t build-cache-huge
+# 2 TiB and more to give back, in KiB past a 32-bit count
+bworld
+meminfo 4000000
+arcstats 2200000000 90677 2148000000
+build
+check 'built' eq "$rc" 0
 t build-cache-floor
 # the cache gives back only once memory is short: a quarter of what a build needs is there before that, whatever the
 # cache holds. The refusal names the cache, the way to lower it now, to where MemAvailable is twice that quarter (its
