@@ -1,8 +1,10 @@
 #!/bin/sh
-# tower-init [--dry-run | --yes] --nvme 'VDEV…' [--hdd 'VDEV…']: a fresh machine's pools and datasets (R170), the
-# layout every towerOS boot expects. Run once, as root, from the first boot of a stick on blank disks (zfs-import
-# fails without nvme, but sshd and the seed's console login come up), then reboot: zfs-import imports nvme,
-# tower-state mounts the state datasets, import-hdd imports hdd.
+# tower-init [--dry-run | --yes] [--nvme 'VDEV…'] [--hdd 'VDEV…'], one of the two at least: a machine's pools and
+# datasets (R170), the layout every towerOS boot expects. Run as root: once from the first boot of a stick on blank
+# disks (zfs-import fails without nvme, but sshd and the seed's console login come up), then reboot: zfs-import imports
+# nvme, tower-state mounts the state datasets, import-hdd imports hdd. Later, for one pool alone (R209): --nvme once
+# nvme's disks are dead and replaced, whatever hdd is; --hdd on a host set up without it (nvme imported). It makes
+# only the pools it is asked for, and no command of it that writes names another.
 #   nvme (required: zfs-import, bless L1): zpool create -o ashift=12 -o cachefile=none -O mountpoint=/mnt/nvme
 #     -O compression=off nvme VDEV…; nvme/vms (canmount=off), the VMs' parent; nvme/sys (mountpoint=legacy) and the
 #     state datasets under it, which inherit it: every one the image's /usr/share/toweros/state-mounts lists, in its
@@ -12,22 +14,24 @@
 #     hdd VDEV…; hdd/backups (acltype=posix xattr=sa dnodesize=auto atime=off compression=lz4 recordsize=1M) and
 #     hdd/backups/toweros, tower-update's source. Without hdd there is no update source, no Samba (its guard
 #     refuses) and no place for VM replicas.
-# VDEV… is zpool's vdev spec as one argument: devices under /dev (/dev/disk/by-id/ paths survive a reordering) and
-# the words mirror, raidz, raidz1, raidz2, raidz3, spare, log, cache, special. For example:
+# VDEV… is zpool's vdev spec as one argument: devices under /dev, each with a link in /dev/disk/by-id/ (the boot
+# imports by those links alone), and the words mirror, raidz, raidz1, raidz2, raidz3, spare, log, cache, special; no
+# option, -f neither. For example:
 #   tower-init --dry-run --nvme 'raidz1 /dev/disk/by-id/nvme-A /dev/disk/by-id/nvme-B /dev/disk/by-id/nvme-C' \
 #     --hdd 'mirror /dev/disk/by-id/ata-X /dev/disk/by-id/ata-Y'
 # The pools get the running OpenZFS's features (no compatibility= cap): no older ZFS needs to import them.
 # Every check runs before the first write, and --dry-run runs them all, prints the commands and writes nothing:
 # root; towerOS (/etc/toweros-manifest); a readable state-mounts listing at least one dataset, each nvme/sys/NAME
-# (site.sh's sc_name_ok rule for a module's [dataset]; a dataset listed twice is made once); no pool named nvme or
-# hdd imported or importable (an existing pool is imported, never made again); every device a block device, named
-# once, not on the boot stick's disk, its disk mounted or swapped on nowhere, held by nothing (no md or dm on it)
-# and blank: util-linux `blkid -p` finds no partition table, file system or old pool label on it, and its first and
-# last 8 MiB, where blkid looks, read whole (its exit says "nothing found" of a disk it cannot read too); tower-init
-# never wipes a disk (`wipefs -a` is the operator's); and `zpool create -n` accepts each spec. Without --dry-run, --yes
-# is required.
+# (site.sh's sc_name_ok rule for a module's [dataset]; a dataset listed twice is made once); no pool of a name asked for
+# imported or importable (an existing pool is imported, never made again), and nvme imported when hdd alone is asked
+# for; every device a block device, named once, not on the boot stick's disk, its disk mounted or swapped on nowhere,
+# held by nothing (no md or dm on it), with a link in /dev/disk/by-id, and blank: util-linux `blkid -p` finds no
+# partition table, file system or old pool label on it, and its first and last 8 MiB, where blkid looks, read whole (its
+# exit says "nothing found" of a disk it cannot read too); tower-init never wipes a disk (`wipefs -a` is the
+# operator's); and `zpool create -n` accepts each spec (it refuses a disk in use, as one wiped with force under an
+# imported pool, which reads blank). Without --dry-run, --yes is required.
 # Exit: 0 done, or the dry run passed; 2 refused, nothing written (usage included); 1 failed after writing (the
-# pools as they are are printed: `zpool destroy` what it made and run it again).
+# commands that undo this run are printed: `zpool destroy` of the pool it made, `wipefs -a` of its disks; then again).
 # Environment: the lib.sh roots (TW_DEV, TW_ETC, TW_PROC, TW_SYS, TW_STICK); TW_SHARE [/usr/share/toweros] (its
 # state-mounts); TW_LIB [/usr/lib/toweros/lib.sh] (site.sh is read from its dir); TI_UID [id -u].
 TW_LIB=${TW_LIB:-/usr/lib/toweros/lib.sh}
@@ -43,7 +47,7 @@ refuse() {
 	printf 'tower-init: %s\n' "$*" >&2
 	exit 2
 }
-usage() { refuse "usage: tower-init [--dry-run | --yes] --nvme 'VDEV…' [--hdd 'VDEV…']"; }
+usage() { refuse "usage: tower-init [--dry-run | --yes] [--nvme 'VDEV…'] [--hdd 'VDEV…'], one of the two at least"; }
 
 dry= yes= nvme= hdd=
 while [ $# -gt 0 ]; do
@@ -55,7 +59,7 @@ while [ $# -gt 0 ]; do
 	*) usage ;;
 	esac
 done
-[ -n "$nvme" ] || usage
+[ -n "$nvme$hdd" ] || usage
 [ -z "$dry" ] || [ -z "$yes" ] || usage
 [ -n "$dry" ] || [ -n "$yes" ] || refuse "nothing done: check with --dry-run, then run again with --yes"
 
@@ -82,11 +86,24 @@ fi
 
 pools=$(zpool list -H -o name 2> /dev/null)
 importable=$(zpool import -d "$TW_DEV/disk/by-id" 2> /dev/null | sed -n 's/^[[:space:]]*pool:[[:space:]]*//p')
-for p in nvme hdd; do
-	printf '%s\n' "$pools" | grep -qx "$p" && refuse "pool $p is imported: it exists, and tower-init makes pools only once"
-	printf '%s\n' "$importable" | grep -qx "$p" &&
-		refuse "a pool named $p is on this machine's disks: import it (reboot, or zpool import -N $p), never make it again"
+imported() { printf '%s\n' "$pools" | grep -qx "$1"; }
+importable() { printf '%s\n' "$importable" | grep -qx "$1"; }
+for p in ${nvme:+nvme} ${hdd:+hdd}; do
+	way= # what to do instead
+	[ -z "$nvme" ] || [ -z "$hdd" ] || way="; leave --$p out to make the other pool alone"
+	if imported "$p"; then
+		# a run cut short is known by the last dataset it makes on every host; never of a pool that does not answer
+		case $p in nvme) last=nvme/sys/log ;; *) last=hdd/backups/toweros ;; esac
+		if tw_zfs_has "$p" && ! tw_zfs_has "$last"; then
+			way="; it lacks $last, as after a tower-init cut short: while nothing is on it, zpool destroy $p, wipefs -a its disks, then run tower-init again; else make its missing datasets by hand (the head of /usr/local/sbin/tower-init lists them)"
+		fi
+		refuse "pool $p is imported: it exists, and tower-init never makes a pool again$way"
+	fi
+	! importable "$p" ||
+		refuse "a pool named $p is on this machine's disks: import it (reboot, or zpool import -N $p), never make it again$way"
 done
+[ -n "$nvme" ] || imported nvme ||
+	refuse "--hdd alone adds hdd to a host that has nvme, and no pool nvme is imported: import it first, or give --nvme too"
 
 # disk_of NAME: the whole disk a kernel block device name belongs to (itself when it is one)
 disk_of() {
@@ -105,6 +122,9 @@ busy=$( {
 	awk -v d="$TW_DEV/" 'index($1, d) == 1 { print $1 }' "$TW_PROC/mounts"
 	awk -v d="$TW_DEV/" 'NR > 1 && index($1, d) == 1 { print $1 }' "$TW_PROC/swaps"
 } 2> /dev/null | while read -r m; do m=$(readlink -f "$m") && disk_of "${m##*/}"; done | sort -u)
+
+# every device a /dev/disk/by-id link names: zfs-import and import-hdd look for a pool's disks there alone
+linked=$(for l in "$TW_DEV"/disk/by-id/*; do readlink -f "$l"; done)
 
 # reads_whole DEV NAME: DEV's first and last 8 MiB (at least; all of a smaller one) read, by the bytes that come: dd
 # exits 0 when the error falls in the last block it was to read, and the pipe hides its exit anyway
@@ -137,6 +157,7 @@ check_spec() {
 		[ "$d" != "$stick_disk" ] || refuse "--$1: $w ($r) is on the boot stick's disk"
 		printf '%s\n' "$busy" | grep -qx "$d" && refuse "--$1: $w ($r): its disk $d is mounted or swapped on"
 		[ -z "$(ls -A "$TW_SYS/class/block/$n/holders" 2> /dev/null)" ] || refuse "--$1: $w ($r) is held (md or dm on it)"
+		printf '%s\n' "$linked" | grep -qxF "$r" || refuse "--$1: $w ($r) has no link in $TW_DEV/disk/by-id, and the boot looks for a pool's disks there alone: no later boot would find this pool. A disk gets one from its serial number, and a VM's disk gets one from a serial in the VM's definition"
 		blkid -p "$w" > /dev/null 2>&1
 		[ $? = 2 ] || refuse "--$1: $w ($r) is not blank (blkid -p finds a signature, or fails): tower-init never wipes a disk; wipefs -a it yourself if it is yours to lose"
 		reads_whole "$w" "$n" || refuse "--$1: $w ($r) does not read whole in its first and last 8 MiB, where a signature would be (dmesg says why): it may hold data that blkid cannot see; use another disk"
@@ -144,7 +165,7 @@ check_spec() {
 	done
 	[ "$ndev" -ge 1 ] || refuse "--$1: no device"
 }
-check_spec nvme "$nvme"
+[ -z "$nvme" ] || check_spec nvme "$nvme"
 [ -z "$hdd" ] || check_spec hdd "$hdd"
 
 NVME_CREATE="-o ashift=12 -o cachefile=none -O mountpoint=/mnt/nvme -O compression=off nvme"
@@ -152,43 +173,74 @@ HDD_CREATE="-o ashift=12 -o cachefile=none -O mountpoint=/mnt/hdd -O compression
 # create_n POOL ARGS SPEC: zpool create -n accepts it (it writes nothing)
 create_n() {
 	# shellcheck disable=SC2086 # ARGS and SPEC are word lists
-	_e=$(zpool create -n $2 $3 2>&1 > /dev/null) || refuse "zpool create -n refuses --$1 '$3': $(printf '%s' "$_e" | head -n 3 | tr '\n' ' ')"
+	_e=$(zpool create -n $2 $3 2>&1 > /dev/null) && return
+	case $_e in
+	*"'-f'"*) _f=" (tower-init has no -f: change the spec, or, if you mean what zpool names, make the pool by hand: the head of /usr/local/sbin/tower-init has the commands)" ;;
+	*) _f= ;;
+	esac
+	refuse "zpool create -n refuses --$1 '$3': $(printf '%s' "$_e" | head -n 3 | tr '\n' ' ')$_f"
 }
-create_n nvme "$NVME_CREATE" "$nvme"
+[ -z "$nvme" ] || create_n nvme "$NVME_CREATE" "$nvme"
 [ -z "$hdd" ] || create_n hdd "$HDD_CREATE" "$hdd"
 
 # ---------------------------------------------------------------- the plan, then the writes
-plan() {
-	echo "zpool create $NVME_CREATE $nvme"
-	echo "zfs create -o canmount=off nvme/vms"
-	echo "zfs create -o mountpoint=legacy nvme/sys"
-	for x in $state; do echo "zfs create nvme/sys/$x"; done
-	if [ -n "$hdd" ]; then
+plan() { # POOL
+	case $1 in
+	nvme)
+		echo "zpool create $NVME_CREATE $nvme"
+		echo "zfs create -o canmount=off nvme/vms"
+		echo "zfs create -o mountpoint=legacy nvme/sys"
+		for x in $state; do echo "zfs create nvme/sys/$x"; done
+		;;
+	hdd)
 		echo "zpool create $HDD_CREATE $hdd"
 		echo "zfs create -o acltype=posix -o xattr=sa -o dnodesize=auto -o atime=off -o compression=lz4 -o recordsize=1M hdd/backups"
 		echo "zfs create hdd/backups/toweros"
-	fi
+		;;
+	esac
 }
 if [ -n "$dry" ]; then
 	say "checks passed; --yes would run:"
-	plan | sed 's/^/  /'
-	[ -n "$hdd" ] || say "no --hdd: no tower-update source, no Samba, no VM replicas until an hdd pool exists"
+	for p in ${nvme:+nvme} ${hdd:+hdd}; do plan "$p"; done | sed 's/^/  /'
+	if [ -z "$hdd" ] && { imported hdd || importable hdd; }; then
+		say "the pool hdd is there, and stays as it is"
+	elif [ -z "$hdd" ]; then
+		say "no --hdd: no tower-update source, no Samba, no VM replicas until an hdd pool exists (--hdd alone adds it later)"
+	fi
 	exit 0
 fi
 
+# failed POOL COMMAND: the way back, of POOL alone: it is this run's (the checks found none of its name)
 failed() {
-	printf 'tower-init: FAILED: %s\n' "$*" >&2
-	tw_log "$TW_TAG" "failed: $*"
-	echo "tower-init: what exists now (zpool destroy what tower-init made, then run it again):" >&2
-	zpool list -H -o name,health 2> /dev/null | sed 's/^/  /' >&2
-	zfs list -H -o name,mountpoint 2> /dev/null | sed 's/^/  /' >&2
+	printf 'tower-init: FAILED: %s\n' "$2" >&2
+	tw_log "$TW_TAG" "failed: $2"
+	_then='run the same command again'
+	_disks=$nvme
+	if [ "$1" = hdd ]; then
+		_disks=$hdd
+		[ -z "$nvme" ] || _then='run tower-init again with --hdd alone (nvme is whole)'
+	fi
+	{
+		echo "tower-init: undo what this run made of $1:"
+		! zpool list -H -o name "$1" > /dev/null 2>&1 || echo "  zpool destroy $1"
+		printf '  wipefs -a'
+		for w in $_disks; do case $w in "$TW_DEV"/*) printf ' %s' "$w" ;; esac; done
+		printf '\ntower-init: then %s\n' "$_then"
+	} >&2
 	exit 1
 }
-plan | while IFS= read -r cmd; do
-	say "$cmd"
-	# shellcheck disable=SC2086 # each plan line is a command and its words
-	$cmd || exit 1
-done || failed "the last command above"
+for p in ${nvme:+nvme} ${hdd:+hdd}; do
+	plan "$p" | while IFS= read -r cmd; do
+		say "$cmd"
+		# shellcheck disable=SC2086 # each plan line is a command and its words
+		$cmd < /dev/null || failed "$p" "$cmd"
+	done || exit 1
+done
+if [ -z "$nvme" ]; then
+	tw_log "$TW_TAG" "made hdd ($hdd)"
+	say "done: hdd is mounted, and every boot imports it; samba and nfs, if enabled, start at the next boot, or now with rc-service NAME start"
+	exit 0
+fi
 tw_log "$TW_TAG" "made nvme ($nvme)${hdd:+ and hdd ($hdd)}; state datasets: $state"
 say "done: reboot, and every boot imports nvme and mounts its state datasets${hdd:+ (and imports hdd)}"
 exit 0

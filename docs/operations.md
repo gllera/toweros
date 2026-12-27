@@ -470,8 +470,9 @@ zfs rollback -r hdd/backups/vms/guest-a/disk0@bk-<stamp>
    - `UNAVAIL`, and disks of it are `UNAVAIL` too, or `nvme` is not listed: the machine does not see those disks. A
      loose cable looks the same as a dead disk. Try each one in another slot or machine before you call it dead.
    - Anything else, `UNAVAIL` with every disk `ONLINE` too: follow its `status` and `see` lines, and wipe nothing.
-2. Only with those disks dead for good, shut down, replace them, disconnect the `hdd` disks and boot. `tower-init`
-   refuses while it sees an `hdd` pool, or the old `nvme` on a disk that is left. List the pool again:
+2. Only with those disks dead for good, shut down, replace them and boot. The `hdd` pool imports by itself, and
+   `tower-init` with `--nvme` alone leaves it as it is. It refuses while it sees the old `nvme` on a disk that is left.
+   List the pools again:
 
    ```sh
    zpool import -d /dev/disk/by-id
@@ -485,7 +486,7 @@ zfs rollback -r hdd/backups/vms/guest-a/disk0@bk-<stamp>
    tower-init --yes --nvme '<vdev spec>'    # README section 5
    ```
 
-3. Shut down, connect the `hdd` disks and boot: the `hdd` pool imports by itself.
+3. `reboot`: the boot mounts the new state datasets.
 4. If you replicated the definitions and the state (`sites/README.md`, "vm-backup"), put them back before any VM runs:
    later, this would put the old state over the new.
 

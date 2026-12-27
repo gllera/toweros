@@ -163,10 +163,12 @@ Log in as root, then:
 1. Wipe the disks you give to towerOS (`wipefs -a /dev/disk/by-id/<disk>`, once per disk). `tower-init` never wipes a
    disk, and refuses one that is not blank.
 2. Try it first: `tower-init --dry-run --nvme '<vdev spec>' [--hdd '<vdev spec>']`. A spec is written as for
-   `zpool create`, as one argument: for example `'mirror /dev/disk/by-id/nvme-A /dev/disk/by-id/nvme-B'`.
+   `zpool create`, as one argument: for example `'mirror /dev/disk/by-id/nvme-A /dev/disk/by-id/nvme-B'`. Each disk
+   needs a link in `/dev/disk/by-id/`, where every boot looks for the pools: in a VM, give the disk a serial.
 3. If the dry run passes, run the same command with `--yes` in place of `--dry-run`, then `reboot`.
 
-The next boot imports the pools and mounts the state. `tower-health once` reports how the host is doing.
+The next boot imports the pools and mounts the state. `tower-health once` reports how the host is doing. A host set up
+without `hdd` can add it at any time: `tower-init` with `--hdd` alone, which leaves `nvme` as it is.
 
 ### What persists
 

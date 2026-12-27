@@ -632,14 +632,14 @@ layer's `usr/share/toweros/state-mounts` whose dataset `zfs list` lacks is `zfs 
 first boot; without `nvme/sys`, nothing; rc 1 when a `zfs create` fails (those before stay). **`gen_no_pool COMMAND`**
 (R208): rc 0 and a line with the order when no pool nvme is imported, or it answers and lacks `nvme/sys/log`.
 
-### 3.12b `tower-init` (`usr/local/sbin/tower-init [--dry-run | --yes] --nvme 'VDEV…' [--hdd 'VDEV…']`)
+### 3.12b `tower-init` (`usr/local/sbin/tower-init [--dry-run | --yes] [--nvme 'VDEV…'] [--hdd 'VDEV…']`)
 
-A fresh machine's pools, once: `nvme` (`ashift=12`, `cachefile=none`, `/mnt/nvme`, no compression; `nvme/vms`, every
-`nvme/sys/NAME` the image's `state-mounts` lists (the base's qemu, libvirt and log, each enabled module's `[dataset]`),
-`nvme/sys/nfs` with nfs), optionally `hdd` (`hdd/backups/toweros`); no `compatibility=`. Every check precedes the first
-write: a readable state-mounts naming only `nvme/sys/NAME` datasets, no such pool importable, each device a block device
-off the stick's disk and blank: no signature for `blkid -p`, and its first and last 8 MiB read whole (a disk that does
-not read shows none too); it never wipes. Exit 0 done, 2 refused (nothing written), 1 failed after.
+Makes the pools it is given and touches no other (R209): `--nvme` whatever hdd is, `--hdd` once nvme is imported.
+`nvme` (`ashift=12`, `cachefile=none`, `/mnt/nvme`, no compression) has `nvme/vms`, each `nvme/sys/NAME` of the image's
+`state-mounts` (the base's, each module's `[dataset]`) and, with nfs, `nvme/sys/nfs`; `hdd` has `hdd/backups/toweros`.
+Every check precedes the first write: a readable state-mounts of `nvme/sys/NAME` datasets alone, no pool of that name
+importable, each device a block device with a by-id link, off the stick's disk and blank: no signature for `blkid -p`,
+its first and last 8 MiB read whole; it never wipes. Exit 0 done, 2 refused (nothing written), 1 failed after.
 
 ### 3.12c `tower-config` (`usr/local/sbin/tower-config edit|boot|switch|confirm|status|diff`) — R174, R177
 

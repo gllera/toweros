@@ -2,8 +2,10 @@
 # tests/init.test.sh: rootfs/usr/local/sbin/tower-init, a fresh machine's pools and datasets (R170). The disks are
 # block-special nodes under $TW_DEV (mknod: root in a container) with /dev/disk/by-id links and a $TW_SYS/class/block
 # tree (partitions, holders); zpool, zfs and blkid are stubs: `zpool list` and `zpool import` print
-# $T/stub/zpool.{list,import}, `zpool create -n` exits $T/stub/zpool.n.rc, zfs create of DS fails when
-# $T/stub/zfs.fail.<DS with / as _> exists, blkid -p finds a signature on DEV when $T/stub/sig.<its kernel name> exists.
+# $T/stub/zpool.{list,import} (list NAME: its line, else 1), `zpool create -n` exits $T/stub/zpool.n.rc (its stderr
+# zpool.n.err), a real one adds its pool to zpool.list or fails when $T/stub/zpool.fail.<pool> exists, `zfs list` knows the
+# lines of $T/stub/zfs.list, zfs create of DS fails when $T/stub/zfs.fail.<DS with / as _> exists, blkid -p finds a
+# signature on DEV when $T/stub/sig.<its kernel name> exists.
 # $T/stub/bad.<kernel name> holds the offset of a byte of DEV that does not read: blkid -p then exits 2, as util-linux's
 # does (its code for "nothing found" too), and dd's output ends before it.
 # The image's $TW_SHARE/state-mounts (world: the base's three state datasets and samba's [dataset]) names the
@@ -55,15 +57,16 @@ world() {
 	printf '%s\n' 'nvme/sys/qemu /etc/libvirt/qemu' 'nvme/sys/libvirt /var/lib/libvirt' 'nvme/sys/log /var/log' \
 		'nvme/sys/samba /var/lib/samba' > "$TW_SHARE/state-mounts"
 	stub zpool 'case "$1 $2" in
-"list -H") cat "'"$T"'/stub/zpool.list" 2> /dev/null ;;
+"list -H") for a; do p=$a; done; case $p in name) cat "$T/stub/zpool.list" 2> /dev/null ;; *) grep -x "$p" "$T/stub/zpool.list" ;; esac ;;
 "import -d") cat "'"$T"'/stub/zpool.import" 2> /dev/null; exit 1 ;;
-"create -n") [ -f "'"$T"'/stub/zpool.n.rc" ] && { echo "invalid vdev specification" >&2; exit "$(cat "'"$T"'/stub/zpool.n.rc")"; }; exit 0 ;;
-"create -o") exit 0 ;;
+"create -n") [ -f "'"$T"'/stub/zpool.n.rc" ] && { cat "$T/stub/zpool.n.err" 2> /dev/null || echo "invalid vdev specification"; } >&2 && { exit "$(cat "'"$T"'/stub/zpool.n.rc")"; }; exit 0 ;;
+"create -o") for a; do case $a in nvme | hdd) p=$a ;; esac; done
+	[ ! -e "$T/stub/zpool.fail.$p" ] || exit 1; echo "$p" >> "$T/stub/zpool.list" ;;
 *) exit 9 ;;
 esac'
 	stub zfs 'case $1 in
 create) for a; do ds=$a; done; [ -e "'"$T"'/stub/zfs.fail.$(echo "$ds" | tr / _)" ] && exit 1; exit 0 ;;
-list) echo "nvme /mnt/nvme" ;;
+list) for a; do ds=$a; done; grep -qx "$ds" "$T/stub/zfs.list" ;;
 esac'
 	stub blkid '[ "$1" = -p ] || exit 4; n=$(readlink -f "$2"); n=${n##*/}; [ ! -e "'"$T"'/stub/bad.$n" ] || exit 2
 [ -e "'"$T"'/stub/sig.$n" ] && { echo "$2: PTTYPE=gpt"; exit 0; }; exit 2'
@@ -84,6 +87,11 @@ run_init() { TI_UID=${UID_:-0} sh "$INIT" "$@" > "$T/work/out" 2> "$T/work/err";
 said() { grep -qF -- "$1" "$T/work/out"; }
 err_has() { grep -qF -- "$1" "$T/work/err"; }
 wrote_nothing() { ! grep -qE '^(zpool create -o|zfs create)' "$T/calls"; }
+# touched POOL: a command but `zpool list` and `zfs list` named POOL, a dataset of it or its mountpoint
+touched() { grep -E '^(zpool|zfs|wipefs) ' "$T/calls" | grep -vE '^(zpool|zfs) list ' | grep -qE "(^|[ /=])$1(/|\$| )"; }
+# there POOL…: imported pools; on_disk 'NAME STATE'…: pools `zpool import` offers
+there() { printf '%s\n' "$@" >> "$T/stub/zpool.list"; }
+on_disk() { for a; do printf '   pool: %s\n     id: 123\n  state: %s\n' "${a% *}" "${a#* }"; done >> "$T/stub/zpool.import"; }
 # refused MSG: exit 2, MSG on stderr, no pool or dataset made
 refused() {
 	[ "$rc" = 2 ] && err_has "$1" && wrote_nothing && return 0
@@ -165,8 +173,6 @@ t usage
 world
 run_init
 check 'no arguments' refused 'usage: tower-init'
-run_init --yes --hdd "$HD"
-check 'no --nvme' refused 'usage: tower-init'
 run_init --yes --dry-run --nvme "$NV"
 check '--yes with --dry-run' refused 'usage: tower-init'
 run_init --nvme "$NV"
@@ -187,16 +193,92 @@ check 'no toweros-manifest' refused 'this is not a towerOS boot'
 
 t pool-imported
 world
-echo nvme > "$T/stub/zpool.list"
+there nvme hdd
+printf '%s\n' nvme nvme/sys/log hdd hdd/backups/toweros > "$T/stub/zfs.list"
 run_init --yes --nvme "$NV"
-check 'nvme imported' refused 'pool nvme is imported'
+check 'nvme imported' refused 'pool nvme is imported: it exists, and tower-init never makes a pool again'
+check 'a whole pool: no word of destroying it' not err_has destroy
+run_init --yes --hdd "$HD"
+check 'hdd imported' refused 'pool hdd is imported: it exists, and tower-init never makes a pool again'
+check '...whole too' not err_has destroy
+run_init --yes --nvme "$NV" --hdd "$HD"
+check 'both' refused 'pool nvme is imported'
+
+t pool-imported-of-both
+world
+there hdd
+run_init --yes --nvme "$NV" --hdd "$HD"
+check 'hdd there, both asked for' refused 'pool hdd is imported'
+check '...says how to make nvme alone' err_has 'leave --hdd out to make the other pool alone'
 
 t pool-importable
 world
-printf '   pool: hdd\n     id: 123\n  state: ONLINE\n' > "$T/stub/zpool.import"
+on_disk 'hdd ONLINE'
 run_init --yes --nvme "$NV" --hdd "$HD"
 check 'an importable hdd' refused 'a pool named hdd is on this machine'"'"'s disks: import it'
+check '...says how to make nvme alone' err_has 'leave --hdd out to make the other pool alone'
 check 'the scan is by id' called_like "^zpool import -d $TW_DEV/disk/by-id\$"
+on_disk 'nvme UNAVAIL'
+run_init --yes --nvme "$NV"
+check 'an nvme some of whose disks are gone' refused 'a pool named nvme is on this machine'"'"'s disks: import it'
+
+t cut-short # a run that ended after `zpool create nvme`: the way out, whole
+world
+there nvme
+printf '%s\n' nvme nvme/vms nvme/sys nvme/sys/qemu > "$T/stub/zfs.list"
+run_init --yes --nvme "$NV" --hdd "$HD"
+check 'nvme without its state datasets' refused 'pool nvme is imported'
+check '...the way out' err_has 'it lacks nvme/sys/log, as after a tower-init cut short: while nothing is on it, zpool destroy nvme, wipefs -a its disks, then run tower-init again'
+there hdd
+echo hdd >> "$T/stub/zfs.list"
+run_init --yes --hdd "$HD"
+check 'hdd without its dataset' err_has 'it lacks hdd/backups/toweros, as after a tower-init cut short: while nothing is on it, zpool destroy hdd,'
+: > "$T/stub/zfs.list"
+run_init --yes --nvme "$NV"
+check 'a pool that cannot be asked (suspended)' refused 'pool nvme is imported'
+check '...no word of destroying it' not err_has destroy
+
+# ================================================================ one pool of the two: the other is never touched
+# nvme's disks died and were replaced, hdd is as it was
+for st in imported ONLINE DEGRADED UNAVAIL; do
+	t "nvme-alone[hdd-$st]"
+	world
+	case $st in imported) there hdd ;; *) on_disk "hdd $st" ;; esac
+	run_init --dry-run --nvme "$NV"
+	check 'the dry run passes' eq "$rc" 0
+	check 'says hdd stays' said 'the pool hdd is there, and stays as it is'
+	check "not 'no --hdd'" not said 'no --hdd'
+	run_init --yes --nvme "$NV"
+	check 'exit 0' eq "$rc" 0
+	check 'nvme and its state datasets made' in_order '^zpool create -o .* nvme raidz1 ' \
+		'^zfs create -o mountpoint=legacy nvme/sys$' '^zfs create nvme/sys/log$' '^zfs create nvme/sys/nfs$'
+	check 'hdd not touched' not touched hdd
+	check 'one pool made' eq "$(grep -c '^zpool create -o' "$T/calls")" 1
+done
+
+t hdd-alone # a host set up without hdd
+world
+there nvme
+printf '%s\n' nvme nvme/sys/log > "$T/stub/zfs.list"
+run_init --dry-run --hdd "$HD"
+check 'the dry run passes' eq "$rc" 0
+check 'plans hdd' said "  zpool create -o ashift=12 -o cachefile=none -O mountpoint=/mnt/hdd -O compression=off hdd $HD"
+check 'plans nothing of nvme' not said nvme
+check 'nothing made' wrote_nothing
+run_init --yes --hdd "$HD"
+check 'exit 0' eq "$rc" 0
+check 'hdd and its datasets made' in_order "^zpool create -o .* hdd $HD\$" '^zfs create .* hdd/backups$' '^zfs create hdd/backups/toweros$'
+check 'nvme not touched, no state dataset made' not touched nvme
+check 'logged' logged 'toweros-init: made hdd (mirror .*)$'
+check 'says it is there now' said 'done: hdd is mounted, and every boot imports it'
+
+t hdd-alone-no-nvme
+world
+run_init --yes --hdd "$HD"
+check 'no nvme at all' refused 'no pool nvme is imported'
+on_disk 'nvme ONLINE'
+run_init --yes --hdd "$HD"
+check 'nvme not imported' refused 'no pool nvme is imported'
 
 t bad-word
 world
@@ -241,6 +323,27 @@ world
 mkdir -p "$TW_SYS/devices/blk/sdc/holders/dm-0"
 run_init --yes --nvme "$ID/ata-Y"
 check 'a disk under dm' refused 'is held (md or dm on it)'
+
+t no-by-id # no link in /dev/disk/by-id: zfs-import and import-hdd would never find the pool
+world
+blk vda
+blk vdb
+byid virtio-SERIAL vdb
+run_init --dry-run --nvme "$TW_DEV/vda"
+check 'refused' refused "$TW_DEV/vda ($TW_DEV/vda) has no link in $TW_DEV/disk/by-id"
+check '...with what gives it one' err_has 'a VM'"'"'s disk gets one from a serial'
+run_init --yes --nvme "mirror $ID/nvme-A $TW_DEV/vda"
+check 'one device of two' refused "$TW_DEV/vda ($TW_DEV/vda) has no link"
+run_init --yes --nvme "$NV" --hdd "$TW_DEV/vda"
+check 'of hdd' refused "--hdd: $TW_DEV/vda"
+run_init --dry-run --nvme "$TW_DEV/vdb"
+check 'a kernel name whose device has a link' eq "$rc" 0
+run_init --dry-run --nvme "$TW_DEV/sdd1"
+check 'a partition with a link of its own' eq "$rc" 0
+rm "$ID/ata-Z-part1"
+byid ata-Z sdd
+run_init --dry-run --nvme "$TW_DEV/sdd1"
+check "a partition whose disk alone has one" refused "$TW_DEV/sdd1 ($TW_DEV/sdd1) has no link"
 
 t not-blank
 world
@@ -300,6 +403,12 @@ echo 1 > "$T/stub/zpool.n.rc"
 run_init --yes --nvme "$NV"
 check 'zpool create -n refusing' refused 'zpool create -n refuses --nvme'
 check 'with its message' err_has 'invalid vdev specification'
+check 'no word of -f, which it did not ask for' not err_has 'has no -f'
+printf '%s\n' 'invalid vdev specification' "use '-f' to override the following errors:" \
+	'mirror contains devices of different sizes' > "$T/stub/zpool.n.err"
+run_init --yes --nvme "$NV"
+check 'zpool asks for -f' refused 'mirror contains devices of different sizes'
+check '...says tower-init has none' err_has 'tower-init has no -f'
 
 t words-only
 world
@@ -339,9 +448,29 @@ world
 : > "$T/stub/zfs.fail.nvme_sys_log"
 run_init --yes --nvme "$NV" --hdd "$HD"
 check 'exit 1' eq "$rc" 1
-check 'FAILED on stderr' err_has 'tower-init: FAILED'
-check 'what exists is listed' err_has 'zpool destroy what tower-init made'
+check 'FAILED on stderr' err_has 'tower-init: FAILED: zfs create nvme/sys/log'
+check 'the way out: the pool' grep -qx '  zpool destroy nvme' "$T/work/err"
+check '...its disks' grep -qx "  wipefs -a $ID/nvme-A $ID/nvme-B $ID/nvme-C" "$T/work/err"
+check '...then the same again' err_has 'then run the same command again'
 check 'nothing after the failed command ran' not called_like '^zfs create nvme/sys/samba\|^zpool create -o .* hdd '
 check 'logged' logged 'toweros-init: failed'
+
+t nvme-alone-fails # what to destroy names this run's pool alone, never the hdd that was there
+world
+there hdd
+: > "$T/stub/zfs.fail.nvme_sys"
+run_init --yes --nvme "$NV"
+check 'exit 1' eq "$rc" 1
+check 'nvme' grep -qx '  zpool destroy nvme' "$T/work/err"
+check 'hdd is not named' not err_has hdd
+
+t hdd-fails-after-nvme # nvme is whole: hdd alone again
+world
+: > "$T/stub/zpool.fail.hdd"
+run_init --yes --nvme "$NV" --hdd "$HD"
+check 'exit 1' eq "$rc" 1
+check 'no pool hdd: nothing to destroy' not err_has destroy
+check 'its disks alone' grep -qx "  wipefs -a $ID/ata-X $ID/ata-Y" "$T/work/err"
+check 'then hdd alone' err_has 'then run tower-init again with --hdd alone (nvme is whole)'
 
 finish
