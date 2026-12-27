@@ -262,7 +262,8 @@ tools/tw deploy root@<host> <id> --reboot
 reboots the machine by itself. Nine minutes after the boot, bless keeps it if it finds:
 
 - the `nvme` pool imported, and the state on it mounted;
-- the network up: the NIC's link, your address on `br0`, sshd listening on it, and an answer from your router;
+- the network up: the NIC's link, your address on `br0`, sshd listening on it, on any port, and an answer from your
+  router;
 - libvirt answering, and **every VM that starts with the host running**, not shut down or paused;
 - the passthrough devices on their driver, and the watchdog running.
 

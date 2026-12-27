@@ -56,7 +56,7 @@ world_ok() {
 	mkdir -p "$TW_SHARE"
 	printf '%s\n' 'nvme/sys/qemu /etc/libvirt/qemu' 'nvme/sys/libvirt /var/lib/libvirt' 'nvme/sys/log /var/log' \
 		> "$TW_SHARE/state-mounts"
-	mkdir -p "$TW_PROC/self" "$TW_PROC/net"
+	mkdir -p "$TW_PROC/self"
 	{
 		echo 'none / tmpfs rw,relatime 0 0'
 		echo 'nvme/sys/qemu /etc/libvirt/qemu zfs rw,xattr,posixacl 0 0'
@@ -74,12 +74,8 @@ world_ok() {
 	echo up > "$TW_SYS/class/net/br0/operstate"
 	echo 1 > "$TW_SYS/class/net/lan0/carrier"
 	echo 1 > "$TW_SYS/class/watchdog/watchdog0/nowayout"
-	{
-		echo '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode'
-		echo '   0: 0100007F:0CEA 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0'
-		echo '   1: 0A6433C6:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1 0 100 0 0 10 0'
-		echo '   2: 0A6433C6:0016 176433C6:D2F0 01 00000000:00000000 02:00000000 00000000     0        0 3 4 0 20 4 30 10 -1'
-	} > "$TW_PROC/net/tcp"
+	comm 1204 sshd
+	listeners '198.51.100.10:22 1204/sshd [listener] '
 	"$SLEEP_BIN" 600 &
 	WD=$!
 	echo "$WD" > "$TW_RUN/watchdog.pid"
@@ -108,6 +104,19 @@ pci() { # pci BDF DRIVER
 	rm -f "$TW_SYS/bus/pci/devices/$1/driver"
 	ln -s "../../../bus/pci/drivers/$2" "$TW_SYS/bus/pci/devices/$1/driver"
 }
+# comm PID NAME: the process's program, as the kernel names it
+comm() { mkdir -p "$TW_PROC/$1" && echo "$2" > "$TW_PROC/$1/comm"; }
+# listeners 'ADDR:PORT PID/TITLE'…: what listens, as the image's `netstat -ltnp` prints it (busybox: of the process
+# title what follows its last /, the whole cut at 20 characters; - for an owner it cannot read)
+listeners() {
+	{
+		echo 'Active Internet connections (only servers)'
+		echo 'Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name    '
+		printf 'tcp        0      0 %-23s 0.0.0.0:*               LISTEN      %s\n' 127.0.0.1:3306 '1190/other'
+		for _l; do printf 'tcp        0      0 %-23s 0.0.0.0:*               LISTEN      %s\n' "${_l%% *}" "${_l#* }"; done
+	} > "$T/stub/netstat.out"
+	stub netstat
+}
 # sleep stub: advance the uptime and run $T/stub/at.sh (with $u = the new uptime) if present
 sleep_hook() {
 	stub sleep 'u=$(cut -d" " -f1 "$TW_PROC/uptime"); u=${u%%.*}; s=${1%%.*}
@@ -124,7 +133,7 @@ break_L() {
 	4) pci 0000:04:00.0 vfio-pci ;;
 	5) echo down > "$TW_SYS/class/net/br0/operstate" ;;
 	6) echo '5: br0    inet 198.51.100.9/24 brd 198.51.100.255 scope global br0' > "$T/stub/ip.out" ;;
-	7) sed -i 's/^\(   1: 0A6433C6:0016 00000000:0000\) 0A/\1 07/' "$TW_PROC/net/tcp" ;;
+	7) listeners ;;
 	8) echo 'shut off' > "$T/stub/virsh.state.web.lab.01" ;;
 	9) echo 0 > "$TW_SYS/class/watchdog/watchdog0/nowayout" ;;
 	esac
@@ -502,6 +511,64 @@ run_bless
 check 'marked bad' renamed_to "$NEW+0-1.conf"
 check 'hard reboot' called 'reboot -n -f'
 
+# L7: sshd itself listens on the host's address, at whatever port its configuration names and however it was started:
+# netstat's name is the tail of its title, which holds its arguments (a cfgfile, a PidFile, -E), so the name is comm's
+for l in 'sshd 198.51.100.10:2222 1204/sshd [listener] ' 'sshd 198.51.100.10:2300 54/sshd -p 2300 [li' \
+	'sshd 198.51.100.10:22 64/site.conf [liste' 'sshd 198.51.100.10:22 79/other.pid [liste' \
+	'sshd 198.51.100.10:22 94/sshd.log [listen' 'sshd.pam 198.51.100.10:22 111/sshd.pam [liste' \
+	'sshd.krb5 198.51.100.10:22 112/sshd.krb5 [list' 'sshd.pam 198.51.100.10:22 113/site.conf [liste'; do
+	t "L7-sshd[$l]"
+	world_ok
+	rm -r "$TW_PROC/1204"
+	_o=${l#* * }
+	comm "${_o%%/*}" "${l%% *}"
+	listeners "${l#* }"
+	run_bless
+	check 'blessed' renamed_to "$NEW.conf"
+	check 'at 540' eq "$(mv_at "$TRIAL")" 540
+done
+
+t L7-one-port-of-two
+# sshd runs on the port it could bind, the other one another service's: the host is reached
+world_ok
+comm 25 nc
+listeners '198.51.100.10:2222 25/nc' '198.51.100.10:22 1204/sshd [listener] '
+run_bless
+check 'blessed' renamed_to "$NEW.conf"
+
+# no sshd on the host's address: nobody reaches the host, whatever else listens there. COMM - for a PID that is gone
+for l in 'nc 198.51.100.10:22 25/nc' 'busybox 198.51.100.10:2222 25/busybox' 'nc 198.51.100.10:22 25/sshd [listener] ' \
+	'sshd 127.0.0.1:22 1204/sshd [listener] ' 'sshd 198.51.100.100:22 1204/sshd [listener] ' 'nc 0.0.0.0:22 25/nc' \
+	'sshd-session 198.51.100.10:8022 1310/sshd-session: ro' 'sshdog 198.51.100.10:22 25/sshdog' \
+	'- 198.51.100.10:22 1204/sshd [listener] ' '- 198.51.100.10:22 -'; do
+	t "L7-no-sshd[$l]"
+	world_ok
+	rm -r "$TW_PROC/1204"
+	_o=${l#* * }
+	[ "${l%% *}" = - ] || comm "${_o%%/*}" "${l%% *}"
+	listeners "${l#* }"
+	fx_uptime 500
+	run_bless
+	check 'marked bad' renamed_to "$NEW+0-1.conf"
+	check '...on L7 alone' logged 'toweros-bless: marked bad: .*(failing: L7)'
+done
+
+t L7-pid-gone-for-one-poll
+# sshd restarted between netstat's reading and comm's: that iteration fails, and the streak begins again
+world_ok
+sleep_hook
+echo 'case $u in 500) rm -r "$TW_PROC/1204";; 510) mkdir "$TW_PROC/1204"; echo sshd > "$TW_PROC/1204/comm";; esac' > "$T/stub/at.sh"
+run_bless
+check 'blessed' renamed_to "$NEW.conf"
+check '6 passes after the failure at 500 (510..560)' eq "$(mv_at "$TRIAL")" 560
+
+t L7-netstat-bounded
+# a netstat that hangs (a process whose command line cannot be read) ends after 30 s, a failure of that iteration
+world_ok
+stub timeout 'exec "$(PATH=$REALPATH command -v timeout)" "$@"'
+run_bless
+check 'under timeout 30' called 'timeout 30 netstat -ltnp'
+
 t unrenamed-trial-marked-bad
 world_ok
 rm -f "$E/$TRIAL"
@@ -701,7 +768,7 @@ pci 0000:07:00.0 xhci_hcd
 pci 0000:03:00.0 nvidia # the default BDFs are not looked at
 pci 0000:04:00.0 vfio-pci
 echo '5: br0    inet 10.9.8.7/16 brd 10.9.255.255 scope global br0' > "$T/stub/ip.out"
-sed -i 's/0A6433C6:0016/0708090A:0016/' "$TW_PROC/net/tcp" # 10.9.8.7 as /proc/net/tcp spells it
+listeners '10.9.8.7:22 1204/sshd [listener] '
 run_bless
 check 'blessed on the configured facts' renamed_to "$NEW.conf"
 check 'S1 arpings the configured gateway' called_like '^arping .* 10\.9\.0\.1$'

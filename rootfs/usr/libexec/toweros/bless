@@ -174,15 +174,6 @@ else
 fi
 [ -n "$NOHC" ] || [ -n "$VFIO_BDFS" ] || log "no VFIO_BDFS: L3 judges nothing (R170)"
 [ -n "$NOHC" ] || [ -n "$HOST_USB_BDF" ] || log "no HOST_USB_BDF: L4 judges nothing (R170)"
-# ip4_hex A.B.C.D[/N]: the address as /proc/net/tcp spells it (little-endian hex)
-ip4_hex() (
-	a=${1%%/*}
-	IFS=.
-	# shellcheck disable=SC2086
-	set -- $a
-	printf '%02X%02X%02X%02X' "${4:-0}" "${3:-0}" "${2:-0}" "${1:-0}"
-)
-L7_ADDR=$(ip4_hex "$HOST_IP4"):0016
 
 # ---------------------------------------------------------------- checks
 
@@ -233,7 +224,18 @@ L5() {
 		[ "$(cat "$TW_SYS/class/net/lan0/carrier" 2> /dev/null)" = 1 ]
 }
 L6() { [ -z "$NOHC" ] && $T30 ip -4 -o addr show dev br0 2> /dev/null | grep -qF " inet $HOST_IP4 "; }
-L7() { [ -z "$NOHC" ] && awk -v a="$L7_ADDR" '$2 == a && $4 == "0A" { f = 1 } END { exit !f }' "$TW_PROC/net/tcp" 2> /dev/null; }
+# at any port (a site's sshd_config may name others), but sshd's own listener: another service may hold the port of an
+# sshd that died. netstat gives its PID, never its name: that one is the tail of the process title, after the last /, and
+# sshd's title holds its arguments, so a path among them (cfgfile, SSHD_PIDFILE, -E) takes its place. comm is the
+# program's: sshd, or the sshd.pam or sshd.krb5 its init script picks; a session (a forward's listener) is sshd-session
+L7() {
+	[ -z "$NOHC" ] || return 1
+	for _p in $($T30 netstat -ltnp 2> /dev/null |
+		awk -v a="${HOST_IP4%%/*}:" 'index($4, a) == 1 { sub(/\/.*/, "", $7); print $7 }'); do
+		case $(cat "$TW_PROC/$_p/comm" 2> /dev/null) in sshd | sshd.pam | sshd.krb5) return 0 ;; esac
+	done
+	return 1
+}
 L8() {
 	$T30 virsh -c qemu:///system version < /dev/null > /dev/null 2>&1 || return 1
 	_doms=$($T30 virsh -c qemu:///system list --all --autostart --name < /dev/null 2> /dev/null) || return 1

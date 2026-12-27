@@ -460,10 +460,10 @@ exit 0): no trial, a hold, no other blessed entry (a lone `+0` loops); the trial
 and the backstop ends the boot. **Local checks**, each probe under `timeout 30`: L1 `nvme` `ONLINE` or `DEGRADED` (a
 pool suspended after its mounts fails it); L2 every `state-mounts` line mounted (as tower-state mounts them, §3.9); L3
 `VFIO_BDFS` on `vfio-pci`; L4 `HOST_USB_BDF` on a USB host driver; L5 br0 up, lan0 carrier; L6 `HOST_IP4` on br0; L7
-sshd listening there; L8 libvirtd answers, every autostart domain runs; L9 the watchdog daemon holds `/dev/watchdog`,
-`nowayout` 1. Values from `/etc/toweros/host.conf` (the layer's, §3.15); empty `VFIO_BDFS` or `HOST_USB_BDF` pass. bless
-has no facts of its own (R173): with `host.conf` unreadable, L3, L4, L6, L7 and S1 fail, logged `L3 L4 L6 L7 S1: no
-host.conf (<path>): they fail`. The soft check S1 arpings the router (`HOST_GW4`). Every boot runs all.
+sshd itself listening there, on any port (`netstat`'s PID, its `comm`; R210); L8 libvirtd answers, every autostart
+domain runs; L9 the watchdog daemon holds `/dev/watchdog`, `nowayout` 1. Values from `/etc/toweros/host.conf` (the
+layer's, §3.15), never its own (R173): empty `VFIO_BDFS` or `HOST_USB_BDF` pass; with no such file L3, L4, L6, L7 and S1
+fail, logged. The soft check S1 arpings the router (`HOST_GW4`). Every boot runs all.
 - **Soak** (a blessed entry is never counted, boot §1.2): every 10 s, a hold first, then L1–L9 and S1; **bless** once
   uptime ≥ `BLESS_AT_S` (540) after 6 passing iterations with S1 passing now; at `BLESS_DEADLINE_S` (600) a failing
   L-check **marks bad**, anything else **soft-reboots**. A panic after bless is a monitor's to report.
