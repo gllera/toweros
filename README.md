@@ -93,7 +93,8 @@ Add the rest when you need it:
 
 - `[kernel]`: the IOMMU word (`intel_iommu=on` or `amd_iommu=on`), any CPU isolation, the drivers to keep off the
   host; and `[passthrough]`.
-- `[zfs]`, and a `[pool NAME]` for each pool with its `scrub-day`.
+- `[zfs]`, and a `[pool NAME]` for each pool with its `scrub-day`. A pool besides `nvme` and `hdd` is imported only with
+  its section.
 - The modules: `samba`, `nfs`, `smartd` (your disks by `/dev/disk/by-id/`), `syslog-remote` (a log host),
   `vm-backup` (one `replica` per VM disk to copy to `hdd`) and `beszel` (a monitoring agent).
 - Your own additions: checks in `sites/<name>/checks.sh`, extra files in `sites/<name>/rootfs/`, modules in

@@ -497,10 +497,10 @@ failed try's kmsg line and the final failure's eerror. No export at shutdown; no
 
 ### 3.8 `zfs-import-hdd` (`etc/init.d/zfs-import-hdd` → `usr/libexec/toweros/import-hdd`)
 
-Backgrounded after libvirtd: 1. noimport → exit; 2. `hdd` alone (`zpool import nvme hdd` imports nvme *renamed* to hdd);
-then 3. `zfs mount -a`; 4–5. `samba=1`, `nfs=1` (§3.11, §3.11b) → `rc-service samba|nfs start`. A failure is logged
-(syslog and kmsg; the import's and mount's lines end with the command's stderr, `tw_try`; a server it starts keeps
-`/dev/null` as its daemon's stderr), starts neither, never fatal.
+Backgrounded after libvirtd: 1. noimport → exit; 2. `hdd` alone (`zpool import nvme hdd` renames nvme to hdd), then
+`zfs mount -a`; 3. each other pool of `/etc/toweros/pools` but nvme, hdd or not: imported so, never `-f`, its datasets
+mounted one by one, but none that would hide the running system, nvme or hdd (R209); 4–5. with hdd, `samba=1`, `nfs=1`
+(§3.11, §3.11b) → `rc-service samba|nfs start`, stderr `/dev/null`. A failure is logged (syslog, kmsg), never fatal.
 
 ### 3.9 `tower-state` (`etc/init.d/tower-state`)
 

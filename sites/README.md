@@ -222,11 +222,28 @@ Without `[zfs]`, or with no key in it, the file is not written.
 
 ### [pool NAME]
 
-A ZFS pool. Optional. All of its keys are optional, so `[pool NAME]` alone is valid.
+A ZFS pool that every boot imports. Optional. All of its keys are optional, so `[pool NAME]` alone is valid.
+
+`nvme` and `hdd` are imported whether you declare them or not, and `tower-init` makes them. Any other pool is yours to
+make (`zpool create`) or to bring from another system, and needs its section: the boot then imports it after `hdd`,
+through the links in `/dev/disk/by-id/`, and mounts its datasets. One that fails is logged (`grep zfs-import-hdd
+/var/log/messages`) and stops nothing else: samba and nfs start after these imports, and still need `hdd` alone. An
+encrypted dataset waits for its key: `zfs load-key` it, then `zfs mount` it.
+
+- **Never declare a pool that a guest uses** on a disk you pass to it: both systems would write to it, and that
+  destroys it. Do not count on the refusal below: a guest without a hostid leaves nothing to refuse by.
+- **A pool from another system** that was not exported there is refused, when that system has a hostid. Once no other
+  system uses the pool, run `zpool import -f -N NAME` once, then reboot. Always with `-N`: without it the import mounts
+  every dataset at once, wherever its mountpoint says.
+- **A mountpoint that would hide the running system.** Another system's boot pool has datasets that mount on `/`,
+  `/etc` or `/var`. Mounted here, one on `/etc` would replace the host's accounts and network settings until the next
+  boot. The boot skips such a dataset, one on `/mnt/nvme` or `/mnt/hdd` too, and logs it; the rest of the pool is
+  mounted. `zfs mount -a` by hand does mount it: give it another mountpoint first (`zfs set
+  mountpoint=/mnt/NAME/etc NAME/etc`), or `canmount=noauto`.
 
 | Key | Need | Card | Type | Default | What it does |
 |---|---|---|---|---|---|
-| `vdevs` | optional | one | `text` | none | The pool's layout. Written to `/etc/toweros/pools`, one `NAME` and `vdevs` line per pool (`-` when absent). Nothing acts on it yet: `tower-init` takes each pool's layout as its own arguments (`--nvme`, `--hdd`). A live switch (`tower-config switch`) writes it, as nothing reads it at run time. |
+| `vdevs` | optional | one | `text` | none | The pool's layout. Written to `/etc/toweros/pools`, one `NAME` and `vdevs` line per pool (`-` when absent). Nothing acts on `vdevs` yet: `tower-init` takes each pool's layout as its own arguments (`--nvme`, `--hdd`). The boot reads the names. A live switch (`tower-config switch`) writes the file, and the next boot imports a pool it adds. |
 | `scrub-day` | optional | one | `day` | none | Adds a cron line to `/etc/crontabs/root` that scrubs the pool at 03:00 on that day of the month. |
 
 ### [user NAME]

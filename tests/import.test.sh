@@ -13,21 +13,28 @@ IMPORT_HDD='zpool import -N -d /dev/disk/by-id -o cachefile=none hdd'
 # per-case stubs: OpenRC helpers, zfs, logger, rc-service; zpool with separate list/import outcomes
 # ($T/stub/zpool.list.rc: default 1 = not imported; $T/stub/zpool.import.rc: default 0). A failing import, zfs or
 # rc-service prints $T/stub/zpool.import.err, zfs.err or rc-service.err on stderr, when there is one; rc-service keeps
-# where its stderr goes in $T/stub/rc-service.fd2
+# where its stderr goes in $T/stub/rc-service.fd2. $T/stub/zpool.import.rc.POOL and .err.POOL are one pool's own;
+# `zfs list` prints $T/stub/zfs.list (none: rc 1), and `zfs mount DS` fails when DS is a line of $T/stub/zfs.nomount
 setup() {
 	for s in einfo ewarn eerror ebegin eend logger after before need use; do stub "$s"; done
 	stub rc-service 'readlink "/proc/$$/fd/2" > "$T/stub/rc-service.fd2"
 r=$(cat "$T/stub/rc-service.rc" 2>/dev/null || echo 0)
 [ "$r" = 0 ] || [ ! -f "$T/stub/rc-service.err" ] || cat "$T/stub/rc-service.err" >&2
 exit "$r"'
-	stub zfs 'r=$(cat "$T/stub/zfs.rc" 2>/dev/null || echo 0)
+	stub zfs 'case "$1 $2" in
+"list "*) cat "$T/stub/zfs.list" 2> /dev/null; exit ;;
+"mount "[!-]*) grep -qx "$2" "$T/stub/zfs.nomount" 2> /dev/null || exit 0; echo "cannot mount $2" >&2; exit 1 ;;
+esac
+r=$(cat "$T/stub/zfs.rc" 2>/dev/null || echo 0)
 [ "$r" = 0 ] || [ ! -f "$T/stub/zfs.err" ] || cat "$T/stub/zfs.err" >&2
 exit "$r"'
 	stub zpool 'case $1 in
 list) exit "$(cat "$T/stub/zpool.list.rc" 2>/dev/null || echo 1)" ;;
 import) n=$(cat "$T/stub/zpool.import.n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T/stub/zpool.import.n"
 	ok=$(cat "$T/stub/zpool.import.ok_at" 2>/dev/null); [ -n "$ok" ] && [ "$n" -ge "$ok" ] && exit 0
-	r=$(cat "$T/stub/zpool.import.rc" 2>/dev/null || echo 0)
+	for p; do :; done
+	r=$(cat "$T/stub/zpool.import.rc.$p" 2> /dev/null || cat "$T/stub/zpool.import.rc" 2>/dev/null || echo 0)
+	[ "$r" = 0 ] || [ ! -f "$T/stub/zpool.import.err.$p" ] || { cat "$T/stub/zpool.import.err.$p" >&2; exit "$r"; }
 	[ "$r" = 0 ] || [ ! -f "$T/stub/zpool.import.err" ] || cat "$T/stub/zpool.import.err" >&2
 	exit "$r" ;;
 esac'
@@ -274,5 +281,132 @@ setup
 printf 'samba=10\n#samba=1\nxsamba=1\n' > "$TW_ETC/toweros-features"
 ih
 check 'only an exact samba=1 line counts' not called_like '^rc-service'
+
+# ================================================================ import-hdd: the site's other pools (R209)
+IMPORT='zpool import -N -d /dev/disk/by-id -o cachefile=none'
+# declared NAME…: /etc/toweros/pools as sections.sh writes it, a line "NAME<tab>vdevs or -"
+declared() { mkdir -p "$TW_ETC/toweros"; for p; do printf '%s\tmirror /dev/disk/by-id/ata-%s-A tank\n' "$p" "$p"; done > "$TW_ETC/toweros/pools"; }
+# ds NAME CANMOUNT MOUNTED KEYSTATUS MOUNTPOINT: a line of `zfs list`
+ds() { printf '%s\t%s\t%s\t%s\t%s\n' "$@" >> "$T/stub/zfs.list"; }
+
+t ih-other-pools
+setup
+declared nvme hdd tank media.2
+printf 'samba=1\nnfs=1\n' > "$TW_ETC/toweros-features"
+ds tank on no - /mnt/tank
+ds 'tank/a b' on no available '/mnt/tank/a b'
+ih
+check 'rc 0' eq $? 0
+check 'each its own command, hdd first' in_order "^$IMPORT hdd\$" '^zfs mount -a$' "^$IMPORT tank\$" "^$IMPORT media.2\$"
+check 'three imports: never nvme, nor a word of a vdevs' eq "$(ncalls '^zpool import')" 3
+check 'never forced' not called_like '^zpool import.* -f'
+check 'its datasets mounted, one by one' called 'zfs mount tank'
+check '...a name with a blank too' called 'zfs mount tank/a b'
+check '...after its import' before "$IMPORT tank" 'zfs mount tank'
+check "one 'zfs mount -a' only, hdd's" eq "$(ncalls '^zfs mount -a')" 1
+check 'samba and nfs after the last pool' in_order "^$IMPORT media.2\$" '^rc-service samba start$' '^rc-service nfs start$'
+check 'logged' logged 'toweros-zfs-import-hdd: tank imported$'
+
+t ih-other-already-imported
+setup
+echo 0 > "$T/stub/zpool.list.rc"
+declared tank
+ds tank on no - /mnt/tank
+ds tank/m on yes - /mnt/tank/m
+ih
+check 'no import' not called_like '^zpool import'
+check 'mounted' called 'zfs mount tank'
+check 'not one that is mounted' not called 'zfs mount tank/m'
+
+t ih-other-fails # one pool's failure stops neither the next nor the servers
+setup
+declared tank media
+echo samba=1 > "$TW_ETC/toweros-features"
+echo 1 > "$T/stub/zpool.import.rc.tank"
+cp "$T/err.txt" "$T/stub/zpool.import.err.tank"
+ds media on no - /mnt/media
+ih
+check 'rc 0 (never fatal)' eq $? 0
+check 'logged with its stderr' logged "toweros-zfs-import-hdd: zpool import of tank failed; tank stays unavailable (not fatal): $ERR\$"
+check 'nothing of tank asked or mounted' not called_like '^zfs .*tank'
+check 'the next pool imported' called "$IMPORT media"
+check 'samba started' called 'rc-service samba start'
+
+t ih-other-foreign # last used by another system: never forced, and the log says what to do
+setup
+declared tank
+echo 1 > "$T/stub/zpool.import.rc.tank"
+printf '%s\n' "cannot import 'tank': pool was previously in use from another system." \
+	'Last accessed by nas (hostid=deadbeef) at Mon Dec  7 10:00:00 2026' \
+	"The pool can be imported, use 'zpool import -f' to import the pool." > "$T/stub/zpool.import.err.tank"
+ih
+check 'one try, not forced' eq "$(grep '^zpool import' "$T/calls" | sed 1d)" "$IMPORT tank"
+check 'the way out' logged 'if no other system uses it, once by hand: zpool import -f -N tank, then reboot)$'
+
+t ih-other-without-hdd # hdd missing: no servers, as ever, and the other pools all the same
+setup
+declared hdd tank
+echo samba=1 > "$TW_ETC/toweros-features"
+echo 1 > "$T/stub/zpool.import.rc.hdd"
+ds tank on no - /mnt/tank
+ih
+check 'rc 0' eq $? 0
+check 'tank imported' called "$IMPORT tank"
+check 'tank mounted' called 'zfs mount tank'
+check 'no servers' not called_like '^rc-service'
+
+t ih-other-hdd-mount-fails
+setup
+declared tank
+echo samba=1 > "$TW_ETC/toweros-features"
+echo 1 > "$T/stub/zfs.rc"
+ih
+check 'tank imported' called "$IMPORT tank"
+check 'no servers' not called_like '^rc-service'
+
+t ih-other-noimport
+setup
+fx_cmdline 'toweros.noimport'
+declared tank
+ih
+check 'no zpool call' not called_like '^zpool'
+
+t ih-other-mounts # what `zfs mount -a` would mount, but nothing that hides the running system
+setup
+declared tank
+n=0
+for m in / /mnt /mnt/nvme /mnt/nvme/vms /mnt/hdd /mnt/hdd/backups /mnt/user /mnt/user/x /etc /etc/ssh /usr /usr/local \
+	/var/lib/libvirt /root /root/.ssh /run /tmp /media/stick /lib/firmware /lib64 /bin /sbin /dev /proc /sys /.modloop \
+	/init /mnt/../etc /mnt/tank/../../etc //etc /mnt/./hdd /etc/ /mnt/; do
+	n=$((n + 1))
+	ds "tank/bad$n" on no - "$m"
+done
+for m in /mnt/tank /mnt/tank/etc /mnt/hdd2 /mnt/nvme-old /tank /srv/media /home/x /opt/x /etcetera /mnt/tank/..x /mnt/t/; do
+	n=$((n + 1))
+	ds "tank/good$n" on no - "$m"
+done
+ds tank/off off no - /mnt/tank/off
+ds tank/noauto noauto no - /mnt/tank/noauto
+ds tank/legacy on no - legacy
+ds tank/none on no - none
+ds tank/locked on no unavailable /mnt/tank/locked
+ds tank/z on no - /mnt/tank/z
+printf '%s\n' tank/z > "$T/stub/zfs.nomount"
+ih
+check 'none that hides a part of the system, or of nvme or hdd' not called_like '^zfs mount tank/bad'
+check 'each said' eq "$(grep -c 'toweros-zfs-import-hdd: tank/bad.* is not mounted' "$TW_KMSG")" 33
+check '...with its mountpoint' logged 'toweros-zfs-import-hdd: tank/bad9 is not mounted: its mountpoint /etc would hide'
+check 'the others mounted' eq "$(ncalls '^zfs mount tank/good')" 11
+check 'not what mount -a leaves out' not called_like '^zfs mount tank/\(off\|noauto\|legacy\|none\|locked\)'
+check 'a mount that fails is said' logged 'toweros-zfs-import-hdd: zfs mount of tank/z failed (not fatal): cannot mount tank/z$'
+
+t ih-other-no-list
+setup
+declared tank media
+ds media on no - /mnt/media
+stub zfs 'case "$*" in *list*tank) exit 1 ;; esac; exit 0'
+ih
+check 'zfs list failing is said' logged 'toweros-zfs-import-hdd: zfs list of tank failed; none of it is mounted'
+check 'the next pool' called "$IMPORT media"
 
 finish
