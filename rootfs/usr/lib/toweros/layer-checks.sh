@@ -39,7 +39,8 @@
 #       TW_SHARE is the base root's, which no site file reaches) with the enabled modules' [service]s, from ROOT's
 #       copies of their module.conf, and base_timers ROOT with the [kernel] cmdline words ("production timers: "
 #       before each line): check.sh's classes 3 to 15 run the same functions, so a host's layer build runs every
-#       check a site can trip (R174)
+#       check a site can trip (R174). Before base_runlevels, a [service] that its runlevel has already, from the base
+#       or from another module, is a miss that names the module, the service and who has it
 #   (h) each mountpoint of usr/share/toweros/state-mounts (tower-state's reading: blank and # lines skipped, the first
 #       two words) is no link of ROOT and under none: the kernel mounts at the link's target, so the mount table, which
 #       bless's L2, tower-state and the switch match the mountpoint against, would show another path (a module's
@@ -292,13 +293,24 @@ $_lc_root/etc/toweros/site/modules" > "$_lc_t/pins" 2> "$_lc_t/pins.err"
 		"$_lc_c" "$_lc_root" > "$_lc_t/g" 2>&1 || _lc_bad=1
 		while IFS= read -r _lc_l; do _lc_fail "$_lc_l"; done < "$_lc_t/g"
 	done
+	# a service is linked into a runlevel once: "RUNLEVEL SERVICE OWNER" lines, OWNER - the base
 	: > "$_lc_t/svcs"
+	_bp_list "${TW_SHARE:-/usr/share/toweros}/runlevels" 2> /dev/null | sed 's/$/ -/' > "$_lc_t/links"
 	for _lc_m in $(sc_names "$_lc_recs" module); do
 		_lc_md=$_lc_root/usr/share/toweros/modules/$_lc_m
 		[ -e "$_lc_md/module.conf" ] || [ -L "$_lc_md/module.conf" ] || _lc_md=$_lc_root/etc/toweros/site/modules/$_lc_m
 		# (e) judges a missing or linked module.conf
 		[ -f "$_lc_md/module.conf" ] && [ ! -L "$_lc_md/module.conf" ] || continue
-		mod_records "$_lc_m" "$_lc_md" 2> /dev/null | sed -n 's/^service //p' >> "$_lc_t/svcs"
+		mod_records "$_lc_m" "$_lc_md" 2> /dev/null | sed -n 's/^service //p' > "$_lc_t/one"
+		while read -r _lc_c _lc_l; do
+			_lc_d=$(awk -v r="$_lc_c" -v s="$_lc_l" '$1 == r && ("" $2) == ("" s) { print $3; exit }' "$_lc_t/links")
+			case $_lc_d in
+			'') echo "$_lc_c $_lc_l" >> "$_lc_t/svcs"; echo "$_lc_c $_lc_l $_lc_m" >> "$_lc_t/links"; continue ;;
+			-) _lc_d='the base' ;;
+			*) _lc_d="module $_lc_d" ;;
+			esac
+			_lc_fail "module $_lc_m: [service $_lc_l]: $_lc_d has $_lc_l in runlevel $_lc_c already: leave the runlevel out"
+		done < "$_lc_t/one"
 	done
 	base_runlevels "$_lc_root" "${TW_SHARE:-/usr/share/toweros}" "$_lc_t/svcs" > "$_lc_t/g" 2>&1 || _lc_bad=1
 	while IFS= read -r _lc_l; do _lc_fail "$_lc_l"; done < "$_lc_t/g"

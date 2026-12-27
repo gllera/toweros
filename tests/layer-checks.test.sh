@@ -486,6 +486,22 @@ printf '#!/bin/sh\n' > "$SITE/modules/svc/files/etc/init.d/svc"
 echo '0755 /etc/init.d/svc' > "$SITE/modules/svc/perms"
 lb > "$T/o" 2> "$T/e"
 check "a site module's service: in the set, rc 0" [ $? -eq 0 ] || sed 's/^/    /' "$T/o" "$T/e"
+# a service that is in its runlevel already: the line names the module, the service and who has it there
+twice() { # MODULE SERVICE: a site module that links SERVICE into default, its init script the base's or its own
+	printf '[module %s]\n' "$1" >> "$SITE/system.conf"
+	mkdir -p "$SITE/modules/$1/files/etc/init.d"
+	printf '[module]\n[service %s]\nrunlevel = default\n' "$2" > "$SITE/modules/$1/module.conf"
+	printf '#!/bin/sh\n' > "$SITE/modules/$1/files/etc/init.d/$2"
+	echo "0755 /etc/init.d/$2" > "$SITE/modules/$1/perms"
+}
+rlbase; mksite; twice again sa
+check "a module that links a service of the base's" \
+	refused_with 'module again: [service sa]: the base has sa in runlevel default already: leave the runlevel out'
+check '... that line alone' eq "$(cat "$T/o")" \
+	'check: FAIL layer: module again: [service sa]: the base has sa in runlevel default already: leave the runlevel out'
+rlbase; mksite; twice one svc; twice two svc
+check 'two modules that link one service' \
+	refused_with 'module two: [service svc]: module one has svc in runlevel default already: leave the runlevel out'
 rm -f "$SH_/runlevels" "$SH_/order.expect"
 
 t site-names
