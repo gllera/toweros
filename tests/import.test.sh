@@ -36,11 +36,13 @@ exit "$r"'
 	;;
 "mount "[!-]*) cat > /dev/null; grep -qx "$2" "$T/stub/zfs.nomount" 2> /dev/null || exit 0; echo "cannot mount $2" >&2; exit 1 ;;
 esac
-r=$(cat "$T/stub/zfs.rc" 2>/dev/null || echo 0)
+for p; do :; done
+r=$(cat "$T/stub/zfs.rc.$p" 2> /dev/null || cat "$T/stub/zfs.rc" 2>/dev/null || echo 0)
 [ "$r" = 0 ] || [ ! -f "$T/stub/zfs.err" ] || cat "$T/stub/zfs.err" >&2
 exit "$r"'
 	stub zpool 'case $1 in
-list) exit "$(cat "$T/stub/zpool.list.rc" 2>/dev/null || echo 1)" ;;
+list) for p; do :; done
+	exit "$(cat "$T/stub/zpool.list.rc.$p" 2> /dev/null || cat "$T/stub/zpool.list.rc" 2> /dev/null || echo 1)" ;;
 import) n=$(cat "$T/stub/zpool.import.n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T/stub/zpool.import.n"
 	ok=$(cat "$T/stub/zpool.import.ok_at" 2>/dev/null); [ -n "$ok" ] && [ "$n" -ge "$ok" ] && exit 0
 	for p; do :; done
@@ -59,7 +61,11 @@ zi_start() ( . "$ZI" > /dev/null; start )
 zi_depend() ( unset -f before; . "$ZI" > /dev/null; depend )
 zh_start() ( . "$ZH" > /dev/null; start )
 zh_depend() ( unset -f before; . "$ZH" > /dev/null; depend )
-ih() { sh "$IH"; }
+# as in a boot, with nvme imported by zfs-import, unless the case says otherwise
+ih() {
+	[ -e "$T/stub/zpool.list.rc.nvme" ] || echo 0 > "$T/stub/zpool.list.rc.nvme"
+	sh "$IH"
+}
 
 # ================================================================ zfs-import
 t zi-noimport-cmdline
@@ -232,6 +238,44 @@ check 'logged to syslog' called_like '^logger -t zfs-import-hdd '
 check 'logged to kmsg' logged 'toweros-zfs-import-hdd: '
 check '...with zfs'"'"'s stderr' logged "toweros-zfs-import-hdd: zfs mount -R hdd failed (not fatal): $ERR\$"
 check 'samba not started' not called_like '^rc-service'
+
+t ih-nvme # what zfs-import could not mount yet: a dataset whose key a service of the site has loaded since
+setup
+echo samba=1 > "$TW_ETC/toweros-features"
+ih
+check 'rc 0' eq $? 0
+check "nvme's datasets mounted too, after hdd's, before the servers" in_order '^zfs mount -R hdd$' '^zfs mount -R nvme$' '^rc-service samba start$'
+check 'nvme never imported here' not called "$IMPORT_NVME"
+
+t ih-nvme-mount-fails # hdd's mount alone decides about the servers
+setup
+printf 'samba=1\nnfs=1\n' > "$TW_ETC/toweros-features"
+echo 1 > "$T/stub/zfs.rc.nvme"
+cp "$T/err.txt" "$T/stub/zfs.err"
+ih
+check 'rc 0' eq $? 0
+check 'said, with its stderr' logged "toweros-zfs-import-hdd: zfs mount -R nvme failed (not fatal): $ERR\$"
+check 'hdd is mounted' logged 'toweros-zfs-import-hdd: hdd imported and mounted$'
+check 'samba and nfs started' in_order '^rc-service samba start$' '^rc-service nfs start$'
+
+t ih-nvme-not-there # nvme is dead: zfs-import has said so
+setup
+echo samba=1 > "$TW_ETC/toweros-features"
+echo 1 > "$T/stub/zpool.list.rc.nvme"
+ih
+check 'rc 0' eq $? 0
+check 'not mounted' not called_like '^zfs .*nvme'
+check 'no line for it' not logged 'nvme'
+check 'samba started' called 'rc-service samba start'
+
+t ih-hdd-mount-fails-nvme
+setup
+echo samba=1 > "$TW_ETC/toweros-features"
+echo 1 > "$T/stub/zfs.rc.hdd"
+ih
+check 'rc 0' eq $? 0
+check 'nvme mounted all the same' called 'zfs mount -R nvme'
+check 'samba not started' not called 'rc-service samba start'
 
 t ih-samba
 setup

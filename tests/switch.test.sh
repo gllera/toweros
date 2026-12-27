@@ -1369,8 +1369,8 @@ check 'hdd imported: started' called 'rc-service samba start'
 check '...the line' grep -qxF 'switch: start-hdd samba: ok' "$OUT"
 
 t effects-hdd-as-import-hdd
-# import-hdd starts samba and nfs only once hdd is imported and its zfs mount -a succeeded, and never under noimport:
-# a start-hdd starts its service only then. zfs mount -a mounts each dataset whose canmount is on and whose mountpoint
+# import-hdd starts samba and nfs only once hdd is imported and its zfs mount -R succeeded, and never under noimport:
+# a start-hdd starts its service only then. zfs mount -R mounts each dataset whose canmount is on and whose mountpoint
 # is neither none nor legacy, and skips one whose key is not loaded
 live
 fx_effects
@@ -1390,7 +1390,7 @@ printf 'on\t/mnt/hdd\tyes\t-\nnoauto\t/mnt/hdd/a\tno\t-\non\tlegacy\tno\t-\non\t
 	'on	/mnt/hdd/vault	no	unavailable' > "$T/stub/zfs.hdd"
 : > "$T/calls"
 sw_effects "$PL" "$T" > "$OUT" 2> "$ERR"
-check 'what zfs mount -a leaves unmounted (noauto, legacy, none, a volume, a key not loaded): started' \
+check 'what zfs mount -R leaves unmounted (noauto, legacy, none, a volume, a key not loaded): started' \
 	eq "$(grep '^rc-service' "$T/calls" | grep -v ' status$')" "$(lines 'rc-service samba start' 'rc-service nfs start')"
 stub zfs 'case $1 in list) exit 1 ;; esac'
 : > "$T/calls"

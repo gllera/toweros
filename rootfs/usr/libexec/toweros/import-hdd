@@ -1,13 +1,14 @@
 #!/bin/sh
 # /usr/libexec/toweros/import-hdd (design §3.8): started in the background by /etc/init.d/zfs-import-hdd.
 # Imports hdd by id with no cachefile (its own command: `zpool import nvme hdd` would import nvme *renamed* to hdd) and
-# mounts its datasets; then each pool of /etc/toweros/import-pools, whose section of the site says import = yes (R209;
-# any other the site declares is left alone), one at a time, whatever became of hdd; then, with hdd imported and
-# mounted, starts samba when the image has samba=1 and nfs when it has nfs=1 (R149; lib.sh's hdd_services names them),
-# whose shares may be on any of these pools: they wait for those imports, 120 s at most. An import whose disk does not
-# answer cannot be killed, and holds a lock of the kernel's meanwhile: zpool and zfs commands wait for it, bless's too.
-# nfs's own start runs one, so nfs is started only once they answer: OpenRC waits for a service that is starting before
-# it stops what that one needs, 60 s each time, and a reboot would run into the watchdog. Nothing waits for this program.
+# mounts its datasets, and those of nvme that zfs-import could not (a key loaded since); then each pool of
+# /etc/toweros/import-pools, whose section of the site says import = yes (R209; any other the site declares is left
+# alone), one at a time, whatever became of hdd; then, with hdd imported and mounted, starts samba when the image has
+# samba=1 and nfs when it has nfs=1 (R149; lib.sh's hdd_services names them), whose shares may be on any of these pools:
+# they wait for those imports, 120 s at most. An import whose disk does not answer cannot be killed, and holds a lock of
+# the kernel's meanwhile: zpool and zfs commands wait for it, bless's too. nfs's own start runs one, so nfs is started
+# only once they answer: OpenRC waits for a service that is starting before it stops what that one needs, 60 s each
+# time, and a reboot would run into the watchdog. Nothing waits for this program.
 # Another pool may come from another system. It is never forced: `zpool import` refuses one that another system used
 # last, and the line says what to do once by hand. Its datasets are mounted one by one, those `zfs mount -a` would
 # mount, except one whose mountpoint would hide a part of the running system (on_system).
@@ -82,6 +83,9 @@ if import_pool hdd; then
 	else
 		say "zfs mount -R hdd failed (not fatal)${TW_ERR:+: $TW_ERR}"
 	fi
+	# nvme's too: zfs-import could not mount a dataset whose key a service of the site has loaded since
+	! zpool list -H -o name nvme > /dev/null 2>&1 || tw_try zfs mount -R nvme ||
+		say "zfs mount -R nvme failed (not fatal)${TW_ERR:+: $TW_ERR}"
 fi
 
 # import_others: a name a line, none with a blank (site.sh's sc_name_ok), nor nvme or hdd (layer_refusals)

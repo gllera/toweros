@@ -497,10 +497,10 @@ each failed try's kmsg line and the final failure's eerror. No export at shutdow
 
 ### 3.8 `zfs-import-hdd` (`etc/init.d/zfs-import-hdd` → `usr/libexec/toweros/import-hdd`)
 
-Backgrounded after libvirtd: 1. noimport → exit; 2. `hdd` alone (`zpool import nvme hdd` renames nvme to hdd), then
-`zfs mount -R hdd`; 3. each pool of `/etc/toweros/import-pools` (`import = yes`), hdd or not: imported so, never `-f`,
-its datasets mounted one by one, but none that would hide the running system, nvme or hdd (R209); 4–5. with hdd, once 3
-ends (samba after 120 s at most, nfs once `zfs` answers): `rc-service samba|nfs start`, if on. A failure is only logged.
+Backgrounded after libvirtd: 1. noimport → exit; 2. `hdd` alone (`zpool import nvme hdd` renames nvme to hdd), then `zfs
+mount -R hdd`, and `-R nvme` for a key loaded since §3.7; 3. each pool of `/etc/toweros/import-pools` (`import = yes`),
+hdd or not: imported so, never `-f`, its datasets mounted one by one, none over the running system, nvme or hdd (R209);
+4–5. with hdd, once 3 ends (samba in 120 s at most, nfs once `zfs` answers): samba, nfs, if on. Failures: logged.
 
 ### 3.9 `tower-state` (`etc/init.d/tower-state`)
 

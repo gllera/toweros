@@ -729,7 +729,7 @@ _sw_dataset() {
 
 # _sw_hdd: what import-hdd requires before it starts an hdd service holds (design §3.12d's start-hdd): the zfs list of
 # hdd succeeds, and no line has canmount on, a mountpoint other than none and legacy, a key that is not unavailable
-# (zfs mount -a skips such a dataset) and mounted other than yes
+# (zfs mount -R skips such a dataset) and mounted other than yes
 _sw_hdd() {
 	! tw_flag noimport && zpool list -H -o name hdd < /dev/null > /dev/null 2>&1 &&
 		_sh_l=$(zfs list -H -r -o canmount,mountpoint,mounted,keystatus hdd < /dev/null 2> /dev/null) &&
