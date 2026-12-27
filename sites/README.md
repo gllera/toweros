@@ -260,7 +260,7 @@ An account. Optional. Only `[user root]` is currently supported (see [What tower
 
 | Key | Need | Card | Type | Default | What it does |
 |---|---|---|---|---|---|
-| `key` | optional | list | `authkey` | none | One public key per line, written to `/root/.ssh/authorized_keys` (0600, directory 0700). With no key the build prints `layer: NOTE: [user root] has no key: root logs in on the console only`. |
+| `key` | optional | list | `authkey` | none | One public key per line, written to `/root/.ssh/authorized_keys` (0600, directory 0700). With no key the build, and each `tower-config` or `tower-update` that builds a generation, prints `layer: NOTE: [user root] has no key: root logs in on the console only`. |
 | `groups` | optional | one | `words` | none | Accepted by the schema, and currently unused. |
 | `shell` | optional | one | `path` | none | Accepted by the schema, and currently unused. |
 | `home` | optional | one | `path` | none | Accepted by the schema, and currently unused. |
@@ -444,6 +444,9 @@ Change the value in `system.conf` instead. The paths are:
   included, needs a line in [perms](#perms).
 - Directories are made 0755. A link in `rootfs/` is refused (see [What a site directory holds](#what-a-site-directory-holds)).
 - Files are copied as they are. They are not templates.
+- A file under a state dataset's mountpoint (`/etc/libvirt/qemu`, `/var/lib/libvirt`, `/var/log`, each enabled module's
+  `[dataset]`, and `/var/lib/nfs` with nfs) is never seen: the dataset is mounted over it at boot. It is not refused, but
+  a `layer: NOTE: /PATH will not be seen` line names it: put the file there on the running machine instead.
 - A write that would leave the image root is refused. So is a file that would replace a directory or a directory
   that would replace a file.
 

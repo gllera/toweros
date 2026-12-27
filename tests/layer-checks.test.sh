@@ -513,4 +513,52 @@ done
 lb > "$T/o" 2> "$T/e"
 check 'every other name builds: rc 0' [ $? -eq 0 ] || sed 's/^/    /' "$T/o" "$T/e"
 
+t site-notes
+# what the layer takes but says, once every check has passed: a site's file under a state dataset's mountpoint
+NOTE='layer: NOTE: [user root] has no key: root logs in on the console only'
+hidden() { echo "layer: NOTE: $1 will not be seen: the state dataset $2 is mounted over $3 at boot. Put the file there on the running machine"; }
+smbase() { mkbase; printf 'nvme/sys/qemu /etc/libvirt/qemu\nnvme/sys/log /var/log\n' > "$B/usr/share/toweros/state-mounts"; }
+smbase; mksite
+echo x | site_file etc/libvirt/qemu/web.xml
+echo x | site_file 'etc/libvirt/qemu/a dir/b c.xml'
+echo x | site_file etc/libvirt/qemu.conf
+echo x | site_file var/logs
+lb > "$T/o" 2> "$T/e"
+check 'files under a mountpoint: rc 0' [ $? -eq 0 ] || sed 's/^/    /' "$T/o" "$T/e"
+check '... a NOTE each on stderr, no other line' eq "$(LC_ALL=C sort "$T/e")" "$(hidden '/etc/libvirt/qemu/a dir/b c.xml' nvme/sys/qemu /etc/libvirt/qemu
+hidden /etc/libvirt/qemu/web.xml nvme/sys/qemu /etc/libvirt/qemu)"
+check '... in the layer all the same' grep -q ' etc/libvirt/qemu/web.xml$' "$OUTD/layer.manifest"
+echo '00000000' | site_file etc/hostid; rm -rf "$OUTD"
+check 'a refused layer' refused_with '/etc/hostid is present'
+check '... has no NOTE' not grep -q NOTE "$T/e"
+# a site module's own file under its own [dataset]
+smbase; mksite
+mkdir -p "$SITE/modules/foo/files/var/lib/foo" "$SITE/modules/off/files/var/lib/foo"
+printf '[module]\n[dataset nvme/sys/foo]\nmount = /var/lib/foo\n' > "$SITE/modules/foo/module.conf"
+printf '[module]\n' > "$SITE/modules/off/module.conf"
+echo x > "$SITE/modules/foo/files/var/lib/foo/conf"
+echo x > "$SITE/modules/off/files/var/lib/foo/off"
+printf '[module foo]\n' >> "$SITE/system.conf"
+lb > "$T/o" 2> "$T/e"
+check "a site module's file under its own dataset, no module that is off: rc 0, its NOTE alone" \
+	eq "$?:$(cat "$T/e")" "0:$(hidden /var/lib/foo/conf nvme/sys/foo /var/lib/foo)"
+# nfs mounts its own, which is in no state-mounts
+smbase; mksite
+echo x | site_file var/lib/nfs/shares.exports
+lb > "$T/o" 2> "$T/e"
+check 'a file under /var/lib/nfs, nfs off: no NOTE' eq "$?:$(cat "$T/e")" 0:
+mkdir -p "$SITE/modules/nfs"; printf '[module]\n' > "$SITE/modules/nfs/module.conf"
+printf '[module nfs]\n' >> "$SITE/system.conf"
+rm -rf "$OUTD"
+lb > "$T/o" 2> "$T/e"
+check '... nfs on: the NOTE' eq "$?:$(cat "$T/e")" "0:$(hidden /var/lib/nfs/shares.exports nvme/sys/nfs /var/lib/nfs)"
+# the records' NOTEs: the build box's preflight says them, once a build; a host has no preflight, so its layer build does
+mkbase; mksite ''
+lb > "$T/o" 2> "$T/e"
+check 'a keyless root on the build box: rc 0, no NOTE here' eq "$?:$(cat "$T/e")" 0:
+rm -rf "$OUTD"
+fx_manifest toweros-20261209.1
+lb > "$T/o" 2> "$T/e"
+check 'a keyless root on a host: rc 0, the NOTE' eq "$?:$(cat "$T/e")" "0:$NOTE"
+
 finish
