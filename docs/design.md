@@ -848,14 +848,14 @@ shutdown waited out with the locks held. Log: `/var/log/toweros/reboot.log`. `--
 
 ### 3.13 `prep-xml.sh` (`usr/local/sbin/prep-xml.sh IN.xml > OUT.xml`)
 
-busybox sed on a `virsh dumpxml` of a definition written for another host: the emulator (any path), QXL video and VNC's
-listen rewritten for towerOS. It prints only when every validation passes (else empty stdout, exit 1): one emulator
-line, `/usr/bin/qemu-system-x86_64`; no `0.0.0.0`, `/mnt/user/`, `type='qxl'` or `websocket=`. **Consoles stay on
-loopback (R179):** every `<graphics>` and `<listen>` tag is checked against an allow-list, and the addresses over the
-tag's whole line. `0.0.0.0` (VNC) and `localhost` are rewritten to `127.0.0.1`; what remains is accepted only with no
-address, with `127.0.0.1`, or as `<listen type='socket'>` / `type='none'`. Any other address (LAN, `::`, `::1`, global
-IPv6), `<listen type='network'>`, a SPICE or other graphics element that listens beyond loopback, a double-quoted
-attribute or a tag that spans lines is refused with exit 2 and the line on stderr, nothing on stdout.
+busybox sed on a `virsh dumpxml` written for another host. It rewrites the emulator (any path), QXL and virtio video
+(VGA), VNC's listen and, since the image's QEMU has no SPICE, a SPICE console (VNC, same listen) and its audio (`none`);
+SPICE's channels, USB redirections and smartcards go. What `virsh define` or QEMU would still refuse of these, a second
+video or VNC, a distribution's machine type (`pc-q35-noble`), `0.0.0.0`, `/mnt/user/` or `websocket=` is refused, exit
+1, saying what to change. **Consoles stay on loopback (R179):** each `<graphics>` and `<listen>` tag, SPICE's too, is
+held to an allow-list: `0.0.0.0` (VNC) and `localhost` become `127.0.0.1`; then no address, `127.0.0.1`, or `<listen
+type='socket'>` / `type='none'` pass. Any other address (`::1` too), `type='network'`, a double-quoted attribute or a
+tag that spans lines is refused, exit 2. Refused, it prints nothing on stdout.
 
 ### 3.14 tower-health towerOS facts, stick re-read and a monitor's rules
 

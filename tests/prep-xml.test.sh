@@ -4,7 +4,8 @@
 # Fixtures (tests/fixtures/xml/): synthetic libvirt definitions of three domains, vm3, `win 11` and vm2, in the shape
 # `virsh dumpxml --inactive` prints (one element per line, a final empty line), as written for another host (its
 # emulator path, VNC on 0.0.0.0, vm2's ISO under /mnt/user/); live-*.xml are the same domains' later definitions (vm3
-# and vm2 resized since). Names, UUIDs, MACs, sizes and passthrough addresses are made up.
+# and vm2 resized since); virt-manager.xml is what virt-manager makes of a Linux guest with nothing changed (SPICE with
+# its channel, sound and USB redirection, virtio video). Names, UUIDs, MACs, sizes and passthrough addresses are made up.
 . "$(dirname "$0")/harness.sh"
 
 P=$ROOT/rootfs/usr/local/sbin/prep-xml.sh
@@ -147,6 +148,66 @@ prep "$W/x.xml"
 check 'a 0.0.0.0 outside the VNC lines -> rc 2, empty stdout' refused_run
 check 'message names 0.0.0.0' grep -q '0\.0\.0\.0' "$W/err"
 
+# ================================================================ a virt-manager Linux guest: SPICE and virtio video
+t virt-manager
+in=$FX/virt-manager.xml
+prep "$in"
+check 'passes' ok_run
+diff "$in" "$W/out" | grep '^[-+][^-+]' > "$W/diff"
+cat > "$W/want" <<EOF
+-    <channel type='spicevmc'>
+-      <target type='virtio' name='com.redhat.spice.0'/>
+-      <address type='virtio-serial' controller='0' bus='0' port='2'/>
+-    </channel>
+-    <graphics type='spice' autoport='yes'>
++    <graphics type='vnc' port='-1' autoport='yes'>
+-      <image compression='off'/>
+-    <audio id='1' type='spice'/>
++    <audio id='1' type='none'/>
+-      <model type='virtio' heads='1' primary='yes'/>
++      $VGA
+-    <redirdev bus='usb' type='spicevmc'>
+-      <address type='usb' bus='0' port='2'/>
+-    </redirdev>
+-    <redirdev bus='usb' type='spicevmc'>
+-      <address type='usb' bus='0' port='3'/>
+-    </redirdev>
+EOF
+check 'SPICE is VNC, its channel and USB redirection are gone, its audio is none, virtio video is VGA; no other line' \
+	cmp -s "$W/want" "$W/diff" || diff "$W/want" "$W/diff"
+check 'the interface keeps its virtio model' grep -qx "      <model type='virtio'/>" "$W/out"
+cp "$W/out" "$W/once.xml"
+prep "$W/once.xml"
+check 'idempotent' cmp -s "$W/out" "$W/once.xml"
+# edit NAME SED: the guest with SED applied; stopped NAME SED MESSAGE: ... is refused, rc 1, with MESSAGE
+edit() { sed -E "$2" "$in" > "$W/x.xml"; check "$1: the fixture is edited" not cmp -s "$in" "$W/x.xml"; prep "$W/x.xml"; }
+stopped() {
+	edit "$1" "$2"
+	check "$1 -> rc 1, empty stdout" fail_run
+	check "$1: the message says what to change" grep -qF -- "$3" "$W/err"
+}
+edit 'a SPICE smartcard, a SPICE port' "s|^    <input type='tablet'.*|    <smartcard mode='passthrough' type='spicevmc'>\n      <address type='ccid' controller='0' slot='0'/>\n    </smartcard>\n    <channel type='spiceport'>\n      <source channel='org.example.port.0'/>\n      <target type='virtio' name='org.example.port.0'/>\n    </channel>\n    <redirdev bus='usb' type='spicevmc'/>\n&|"
+check 'a SPICE smartcard, a SPICE port, a one-line redirdev: passes' ok_run
+check '...and they are gone' cmp -s "$W/out" "$W/once.xml"
+stopped 'a serial port over SPICE' "s|<serial type='pty'>|<serial type='spiceport'>|" "<serial type='spiceport'>"
+stopped 'USB redirection over TCP' "s|(<redirdev bus='usb' type=)'spicevmc'|\1'tcp'|" "<redirdev bus='usb' type='tcp'>"
+stopped 'a smartcard of the host' "s|^    <input type='tablet'.*|    <smartcard mode='host'/>\n&|" "<smartcard mode='host'/>"
+stopped 'a SPICE channel closed on a line that holds more: never cut' \
+	"s|^      <target type='virtio' name='com.redhat.spice.0'/>|&</channel><disk type='file'/>|" "<channel type='spicevmc'>"
+stopped 'a SPICE console with a password' "s|<graphics type='spice'|& passwd='x'|" "<graphics type='spice' passwd='x'"
+stopped 'a VNC console beside the SPICE one' "s|^    <graphics type='spice'|    <graphics type='vnc' port='-1' autoport='yes'/>\n&|" '2 VNC consoles'
+stopped 'virtio video with 3D' "s|<model type='virtio' heads(.*)/>|<model type='virtio' heads\1>\n        <acceleration accel3d='yes'/>\n      </model>|" \
+	"<model type='virtio' heads='1' primary='yes'>"
+stopped 'virtio video on one line with its <video>' "s|^    <video>|    <video><model type='virtio'/></video>\n&|" "<model type='virtio'/>"
+stopped 'a driver of virtio video' "s|^    <video>|&\n      <driver iommu='on'/>|" "<driver iommu='on'/>"
+stopped 'video of another hypervisor' "s|<model type='virtio' heads|<model type='xen' heads|" "<model type='xen'"
+stopped 'a second video device' "s|^    </video>|&\n    <video>\n      <model type='virtio' heads='1'/>\n    </video>|" '2 <video> devices'
+stopped "another distribution's q35" 's|pc-q35-10.0|pc-q35-noble|' "machine='q35'"
+stopped "another distribution's i440fx" 's|pc-q35-10.0|pc-i440fx-rhel7.6.0|' "machine='pc'"
+edit 'one-line VGA video' "/<video>/,/<\/video>/d; s|^    <disk type='file' device='disk'>|    <video><model type='vga'/></video>\n&|"
+check 'one-line VGA video, a virtio interface after it: passes' ok_run
+check '...both kept' eq "$(grep -c "^    <video><model type='vga'/></video>\$\|^      <model type='virtio'/>\$" "$W/out")" 2
+
 # ================================================================ the console allow-list (loopback only)
 # gfx LINE...: vm3 with its <graphics> element replaced by the given lines
 gfx() {
@@ -166,6 +227,16 @@ accepted() { # NAME LINE...: passes with the graphics lines unchanged
 	check "$nm -> passes" ok_run
 	printf '%s\n' "$@" > "$W/want.gfx"
 	check "$nm -> kept as is" grep -qxF -f "$W/want.gfx" "$W/out"
+}
+rewritten() { # NAME LINE... -- LINE...: a SPICE console passes as the lines after --
+	nm=$1; shift
+	n=$(printf '%s\n' "$@" | grep -n -x -e -- | sed 's/:.*//')
+	printf '%s\n' "$@" | sed "1,${n}d" > "$W/want.gfx"
+	printf '%s\n' "$@" | sed "$n,\$d" > "$W/in.gfx"
+	gfx "$(cat "$W/in.gfx")"
+	check "$nm -> passes" ok_run
+	sed -n '/<graphics/,/<audio/p' "$W/out" | grep -v '<audio' > "$W/got.gfx"
+	check "$nm -> VNC" eq "$(cat "$W/got.gfx")" "$(cat "$W/want.gfx")"
 }
 t 'console allow-list: refused'
 refused 'vnc listen=LAN address' "    <graphics type='vnc' port='-1' autoport='yes' listen='192.0.2.10'/>"
@@ -212,17 +283,32 @@ refused "child <listen type = 'network'>" "    <graphics type='vnc' port='-1' au
 
 t 'console allow-list: accepted'
 accepted 'vnc without a listen' "    <graphics type='vnc' port='-1' autoport='yes'/>"
-accepted 'spice without a listen' "    <graphics type='spice' autoport='yes'/>"
 accepted 'vnc listen=127.0.0.1' "    <graphics type='vnc' port='-1' autoport='yes' listen='127.0.0.1'/>"
-accepted 'spice listen=127.0.0.1 with a child' "    <graphics type='spice' autoport='yes' listen='127.0.0.1'>" "      <listen type='address' address='127.0.0.1'/>" "    </graphics>"
 accepted "child <listen type='address'> without an address" "    <graphics type='vnc' port='-1' autoport='yes'>" "      <listen type='address'/>" "    </graphics>"
 accepted "child <listen type='socket'>" "    <graphics type='vnc' socket='/run/libvirt/qemu/vnc.sock'>" "      <listen type='socket' socket='/run/libvirt/qemu/vnc.sock'/>" "    </graphics>"
-accepted "child <listen type='none'>" "    <graphics type='spice'>" "      <listen type='none'/>" "    </graphics>"
+accepted "child <listen type='none'>" "    <graphics type='vnc'>" "      <listen type='none'/>" "    </graphics>"
 accepted 'one-line graphics with a loopback <listen>' \
 	"    <graphics type='vnc' port='-1' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>"
 accepted 'listen = 127.0.0.1 (blanks around =)' "    <graphics type='vnc' port='-1' autoport='yes' listen = '127.0.0.1'/>"
 accepted "child <listen type = 'address' address = '127.0.0.1'>" "    <graphics type='vnc' port='-1' autoport='yes'>" \
 	"      <listen type = 'address' address = '127.0.0.1'/>" "    </graphics>"
+# SPICE, which the image's QEMU does not have, listening where VNC may: VNC in its place, with the same listen
+rewritten 'spice without a listen' "    <graphics type='spice' autoport='yes'/>" -- "    <graphics type='vnc' port='-1' autoport='yes'/>"
+rewritten 'spice alone' "    <graphics type='spice'/>" -- "    <graphics type='vnc' port='-1' autoport='yes'/>"
+rewritten 'spice listen=127.0.0.1 with a child' "    <graphics type='spice' autoport='yes' listen='127.0.0.1'>" \
+	"      <listen type='address' address='127.0.0.1'/>" "    </graphics>" -- \
+	"    <graphics type='vnc' port='-1' autoport='yes' listen='127.0.0.1'>" "      <listen type='address' address='127.0.0.1'/>" "    </graphics>"
+rewritten "spice child <listen type='none'>" "    <graphics type='spice'>" "      <listen type='none'/>" "    </graphics>" -- \
+	"    <graphics type='vnc' port='-1' autoport='yes'>" "      <listen type='none'/>" "    </graphics>"
+rewritten 'spice with its ports and its own elements' \
+	"    <graphics type='spice' port='5930' tlsPort='5931' autoport='no' listen='localhost' keymap='es' defaultMode='secure'>" \
+	"      <listen type='address' address='localhost'/>" "      <channel name='main' mode='secure'/>" "      <image compression='off'/>" \
+	"      <jpeg compression='never'/>" "      <zlib compression='never'/>" "      <playback compression='on'/>" "      <streaming mode='off'/>" \
+	"      <clipboard copypaste='no'/>" "      <mouse mode='client'/>" "      <filetransfer enable='no'/>" "      <gl enable='no'/>" "    </graphics>" -- \
+	"    <graphics type='vnc' port='-1' autoport='yes' listen='127.0.0.1' keymap='es'>" "      <listen type='address' address='127.0.0.1'/>" "    </graphics>"
+gfx "    <graphics type='spice' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>"
+check 'a one-line spice with its child -> rc 1' fail_run
+check '...the message names VNC' grep -q "<graphics type='vnc' listen='127.0.0.1'/>" "$W/err"
 gfx "    <graphics type='vnc' port='-1' autoport='yes' listen='localhost'>" "      <listen type='address' address='localhost'/>" "    </graphics>"
 check 'localhost -> passes' ok_run
 check 'localhost is rewritten to 127.0.0.1 (both forms)' eq "$(grep -c "127\.0\.0\.1" "$W/out")" 2

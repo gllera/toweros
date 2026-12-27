@@ -234,7 +234,8 @@ virsh define /root/guest-a.xml && virsh start guest-a
 The empty disk boots nothing, so the ISO boots; once the guest is installed, the disk boots first. A console listens on
 loopback only: reach it through an ssh tunnel to the VNC port `virsh vncdisplay guest-a` names. To bring a definition
 from another host, run it through `prep-xml.sh IN.xml > OUT.xml`, which makes the emulator path, the video and the
-console fit towerOS (`docs/design.md` §3.13). Set `autostart` with `virsh autostart guest-a`.
+console fit towerOS, or says what to change by hand (a SPICE console becomes VNC, virtio video VGA: `docs/design.md`
+§3.13); its disks' paths and its network are yours to fit. Set `autostart` with `virsh autostart guest-a`.
 
 ## 6. Update to a new base
 
