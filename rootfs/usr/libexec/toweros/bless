@@ -36,9 +36,14 @@
 # entry_rename); with the mark, the twin lines of gen_install and tower-stick-check say the same, and the next install,
 # once the stick is repaired, prunes the id (never a pending trial: gen.sh's gen_trial_pending) and clears the pin and
 # the mark. Without the mark, only a counter-less twin is pinned. A bless rename clears a mark of its own id first, and
-# the pin twin_pin wrote with it: that trial has passed since. Any other failed bless rename, and a stick that does not
-# remount rw, take soft_reboot's path: a graceful reboot that burns one try (an unrenamed trial counted down first, or
-# OneShot its fallback), never the backstop's hard one with its guests cut off.
+# the pin twin_pin wrote with it: that trial has passed since.
+# A stick that refuses bless's write (it does not remount rw, the rename fails for no twin, or its sync does, so that
+# the stick may still hold the counted name) ends as a twin does, with the verdict `stick-refused`: no reboot (R210).
+# The next boot needs that stick: sd-boot counts the trial down on it, then reads it. With its writes failing it may
+# start nothing, over and over; an unplugged one is no boot device. bless's line says the way out, a new stick. A stick
+# may take minutes to fail a write: the backstop is disarmed (/run/toweros/backstop.disarm) once the trial passed,
+# before the first one. A rename that failed with no write tried (the entry gone, as from an unplugged stick, or the twin
+# check cut short) ends so too, with the verdict `not-renamed`, and its line tells nobody to replace the stick.
 #
 # Every root comes from TW_* (lib.sh) plus TW_SHARE (/usr/share/toweros) and TW_STICK_CHECK
 # (/usr/local/sbin/tower-stick-check); every other command from PATH.
@@ -261,11 +266,28 @@ S1() { [ -z "$NOHC" ] && $T30 arping -q -f -c 3 -w 5 -I br0 "$HOST_GW4" > /dev/n
 
 # ---------------------------------------------------------------- actions
 
+# stay_up WORD WHY [DETAIL]: a trial that passed and that the stick does not let bless rename: the host runs on,
+# unblessed (the header). Its boot has its verdict: toweros-early's count of an unrenamed trial's boots without one (its
+# step 9b, R201) goes, after bless-done, as a delete that hangs is no part of the disarm
+stay_up() {
+	ro bless
+	unlock
+	bless_done
+	log "$ID not blessed: $2 this boot runs on unblessed, with no reboot (tower-stick-check started, for tower-health)"
+	verdict "$1" "$TRIAL uptime=$(uptime_s) streak=$streak${3:+: $3}"
+	stick_check
+	efivar_del TowerOSEarlyFails "$TW_GUID_TW" ||
+		log "could not delete TowerOSEarlyFails: toweros-early counts this trial's boots on, and may fall back from it once"
+	exit 0
+}
+stick_refused() {
+	stay_up stick-refused "the stick refuses writes ($1): replace it before the next reboot, which may not boot (docs/operations.md, \"A dead stick\");" "$1"
+}
+
 # bless: write probe on the pool (no timeout: a suspended pool blocks here and the backstop ends the boot, R16),
 # then rename the entry counter-less under the stick lock. rc 1 = the probe failed (a local failure); rc 2 = the stick
 # lock not taken, nothing done (the loop tries again at the next poll, and reboots gracefully at the deadline). A
-# rename refused for a twin exits 0 with no reboot (the header); a stick that does not remount rw, or any other failed
-# rename, soft-reboots (the header).
+# trial whose rename the stick does not take exits 0 with no reboot (stay_up).
 do_bless() {
 	{ mkdir -p "$TW_VARLOG/toweros" &&
 		printf '%s probe %s\n' "$(date -u +%FT%TZ)" "$ID" >> "$TW_VARLOG/toweros/bless.log" &&
@@ -277,28 +299,32 @@ do_bless() {
 		log "cannot bless $ID without the stick lock: trying again at the next poll"
 		return 2
 	fi
-	if ! rw bless; then
-		unlock
-		soft_reboot "no writable stick to bless it" "the trial passed"
-	fi
+	# the trial passed: from here no slow stick may hand it to the backstop (the header). bless-done, which also tells
+	# tower-reboot that bless is through, waits for the write (command: as bless_done's)
+	# Said first, for a write that hangs: after a rename whose sync hangs, tower-health reads the trial as blessed
+	_ds="the backstop disarmed"
+	command : > "$TW_RUN/toweros/backstop.disarm" ||
+		_ds="the backstop still armed (cannot write $TW_RUN/toweros/backstop.disarm)"
+	log "trial $TRIAL passed: writing the stick, $_ds (if no verdict follows, that write hangs)"
+	rw bless || stick_refused "it does not remount rw"
 	# a mark of this id (twin_pin's, at an earlier boot of this trial): it passed since, so a counter-less twin of it is
 	# bless's to keep, cut rename or not, and the mark goes first (unpin)
 	[ "$(tw_failed_trial)" != "$ID" ] || unpin
 	_r=0
 	entry_rename "$TRIAL" "$ID.conf" || _r=$?
-	if [ "$_r" -ne 0 ]; then
-		ro bless
-		unlock
-		if [ "$_r" -eq 3 ]; then
-			bless_done
-			log "$ID not blessed: a twin on the stick (entry_rename's refusal above says the way out); the trial keeps its counter, and this boot runs on unblessed, with no reboot (tower-stick-check started, for tower-health)"
-			verdict twin "$TRIAL uptime=$(uptime_s) streak=$streak"
-			stick_check
-			exit 0
-		fi
-		soft_reboot "the rename of $TRIAL to $ID.conf failed" "the trial passed"
-	fi
-	stick_sync
+	case $_r in
+	0) ;;
+	3) stay_up twin "a twin on the stick (entry_rename's refusal above says the way out); the trial keeps its counter, and" ;;
+	2) stay_up not-renamed "the check for twins before its rename was cut short, with no write tried: the next boot judges the trial again;" \
+		"the check for twins was cut short" ;;
+	*)
+		[ -f "$ENTRIES/$TRIAL" ] ||
+			stay_up not-renamed "$TRIAL is no longer on the stick (unplugged?): look at the stick before the next reboot, which may not boot;" \
+				"$TRIAL is no longer on the stick"
+		stick_refused "the rename of $TRIAL to $ID.conf failed"
+		;;
+	esac
+	stick_sync || stick_refused "the sync of the rename of $TRIAL to $ID.conf failed"
 	ro bless
 	unlock
 	bless_done
@@ -482,13 +508,12 @@ countdown() {
 	return 0
 }
 
-# soft_reboot WHY [WHEN]: no local failure at the deadline (S1 never passed on a stable iteration, flapping, or no
-# stick lock for the bless rename), or a trial that passed whose bless rename could not be done (WHEN "the trial
-# passed": no writable stick, a failed rename). WHEN (default "deadline") heads the log line
+# soft_reboot WHY: no local failure at the deadline (S1 never passed on a stable iteration, flapping, or no stick lock
+# for the bless rename)
 soft_reboot() {
 	tw_flag hold && finish_held "before the soft reboot"
 	[ -n "$UNRENAMED" ] && countdown
-	log "${2:-deadline}: not blessed ($1); plain reboot burns one try"
+	log "deadline: not blessed ($1); plain reboot burns one try"
 	verdict soft-reboot "$1"
 	bless_done
 	wd_drop

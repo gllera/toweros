@@ -875,20 +875,76 @@ run_bless
 check 'blessed anyway' renamed_to "$NEW.conf"
 check 'the failed remount ro is logged' logged 'toweros-bless: .*remount.*ro.*failed'
 
+# A trial that passed on a stick that refuses bless's write stays up, unblessed: sd-boot, which writes to that stick to
+# count the trial down and then reads it, may boot nothing from it. stays_up WHY: all of that; its chattr stub, set by
+# up_world, notes a stick lock still held when bless goes on to the efivars
+up_world() {
+	world_ok
+	fx_efivar_guid TowerOSNewTrial "$NEW" "$TW_GUID_TW"
+	fx_efivar_guid TowerOSEarlyFails "2.$NEW" "$TW_GUID_TW"
+	stub chattr '[ ! -e /proc/self/fd/9 ] || echo locked-at-chattr >> "$T/calls"
+[ -e "$TW_RUN/toweros.bless-done" ] || echo chattr-before-done >> "$T/calls"; exit 0'
+	fx_uptime 500
+}
+OPS=operations.md # named in a message alone: no input of this suite (the lint of tests/stage-inputs.test.sh)
+stays_up() {
+	check 'rc 0' eq "$rc" 0
+	check 'not blessed: said, with the reason and the way out' logged "toweros-bless: $NEW not blessed: the stick refuses writes ($1): replace it before the next reboot, which may not boot (docs/$OPS, \"A dead stick\"); this boot runs on unblessed, with no reboot"
+	check 'never said blessed' not logged 'toweros-bless: blessed'
+	check 'one verdict' eq "$(cut -d' ' -f2 "$TW_VARLOG/toweros/bless.log" | tr '\n' ' ')" 'probe stick-refused '
+	check '...with the reason' grep -q "^[0-9-]*T[0-9:]*Z stick-refused $NEW $TRIAL uptime=[0-9]* streak=6: $1\$" "$TW_VARLOG/toweros/bless.log"
+	check 'bless-done: the backstop disarmed' done_file
+	check 'no reboot' not called_like '^reboot'
+	check 'watchdog daemon untouched' alive "$WD"
+	check 'no OneShot, no pin' eval 'no_oneshot && no_default'
+	check 'stick back to ro' called "mount -o remount,ro $TW_STICK"
+	check 'the stick lock let go' not called locked-at-chattr
+	check "early's count deleted: the boot passed" test ! -e "$TW_EFIVARS/TowerOSEarlyFails-$TW_GUID_TW"
+	check '...after bless-done' not called chattr-before-done
+	check 'the mark of a new trial kept: it is one still' test -e "$TW_EFIVARS/TowerOSNewTrial-$TW_GUID_TW"
+	check 'tower-stick-check started, for tower-health, without the stick lock fd' sc_ran
+	rm -f "$T/work/sc.ran"
+}
+
 t remount-rw-fails
-# a passing trial whose stick does not remount rw: soft_reboot's path, graceful (its guests shut down by
-# libvirt-guests), never the backstop's hard reboot at 12 min
-world_ok
+up_world
 stub mount 'case "$*" in *remount,rw*) exit 1;; esac; exit 0'
 run_bless
 check 'no rename without a rw stick' no_mv
 check 'logged' logged 'toweros-bless: .*remount.*rw.*failed'
-check 'the soft reboot said' logged 'toweros-bless: the trial passed: not blessed (no writable stick to bless it); plain reboot burns one try'
-check 'bless-done' done_file
-check 'graceful reboot, after wd_drop' called 'reboot-after-wddrop '
-check 'not a hard one' not called 'reboot -n -f'
-check 'bless.log: soft-reboot' grep -q " soft-reboot $NEW no writable stick to bless it\$" "$TW_VARLOG/toweros/bless.log"
-check 'rc 0' eq "$rc" 0
+stays_up 'it does not remount rw'
+
+t passed-disarms-the-backstop-before-the-stick
+# a stick that takes minutes to fail each write holds bless past the backstop's 720 s: a trial that passed is not its
+# to end, so it is disarmed before the first of those writes, and only then
+world_ok
+DISARM=$TW_RUN/toweros/backstop.disarm
+stub mount '[ -e "$TW_RUN/toweros/backstop.disarm" ] || echo "armed at $*" >> "$T/calls"
+grep -q "toweros-bless: trial .* passed: writing the stick, the backstop disarmed" "$TW_KMSG" || echo "unsaid at $*" >> "$T/calls"; exit 0'
+sleep_hook
+echo '[ "$u" -ge 540 ] || [ ! -e "$TW_RUN/toweros/backstop.disarm" ] || echo disarmed-in-the-soak >> "$T/calls"' > "$T/stub/at.sh"
+run_bless
+check 'blessed' renamed_to "$NEW.conf"
+check 'disarmed' test -e "$DISARM"
+check '...before the remount rw' not called_like '^armed at .*remount,rw'
+check '...and said by then: a write that hangs says nothing more' not called_like '^unsaid at .*remount,rw'
+check '...not in the soak' not called disarmed-in-the-soak
+
+t failed-leaves-the-backstop-armed
+world_ok
+fx_uptime 590
+break_L 5
+run_bless
+check 'marked bad' renamed_to "$NEW+0-1.conf"
+check 'not disarmed: a hang here is its to end' test ! -e "$TW_RUN/toweros/backstop.disarm"
+
+t disarm-fails
+# the disarm that cannot be written is said, and the bless goes on
+world_ok
+mkdir -p "$TW_RUN/toweros/backstop.disarm"
+run_bless
+check 'said' logged "toweros-bless: trial $TRIAL passed: writing the stick, the backstop still armed (cannot write "
+check 'blessed' renamed_to "$NEW.conf"
 
 # ================================================================ hold mid-trial
 t hold-created-after-k-iterations
@@ -943,6 +999,8 @@ nolock_soft_reboot() {
 	check 'no remount,rw' not called "mount -o remount,rw $TW_STICK"
 	check 'the deadline ran' eq "$(uptime_s)" 600
 	check 'logged: no stick lock' logged 'toweros-bless: deadline: not blessed (no stick lock to bless it)'
+	check 'the backstop still armed: nothing was written' test ! -e "$TW_RUN/toweros/backstop.disarm"
+	check '...nor said disarmed' not logged 'the backstop disarmed'
 	check 'bless.log: soft-reboot' grep -q " soft-reboot $NEW no stick lock to bless it\$" "$TW_VARLOG/toweros/bless.log"
 	check 'bless-done' done_file
 	check 'the graceful reboot, after wd_drop' called 'reboot-after-wddrop '
@@ -1155,43 +1213,29 @@ check 'never mv onto an existing name' not called_like '^MV-ONTO-EXISTING'
 check 'repair logged' logged 'repaired duplicate entries'
 check 'bless-done' done_file
 
-t rename-fails-soft-reboot
-# the rename fails for no twin (an I/O error): soft_reboot's path, graceful, as mark_bad's
-world_ok
-stub mv 'exit 1'
-fx_uptime 500
-run_bless
-check 'rc 0' eq "$rc" 0
-check 'logged' logged "toweros-bless: the trial passed: not blessed (the rename of $TRIAL to $NEW.conf failed); plain reboot burns one try"
-check 'stick back to ro first' before "mount -o remount,ro $TW_STICK" 'reboot-after-wddrop '
-check 'bless-done' done_file
-check 'graceful reboot, after wd_drop' called 'reboot-after-wddrop '
-check 'not a hard one' not called 'reboot -n -f'
-check 'no OneShot: a counted trial boots again counted down' no_oneshot
-check 'no stick-check started' not test -e "$T/work/sc.ran"
+for u in counted unrenamed; do
+	t "rename-fails-stays-up[$u]"
+	# the rename fails for no twin (an I/O error); on an unrenamed trial too: nothing to count down, it passed
+	up_world
+	[ "$u" = counted ] || unrenamed "$NEW+3.conf"
+	stub mv 'exit 1'
+	run_bless
+	stays_up "the rename of $TRIAL to $NEW.conf failed"
+	check 'the trial file as it was' test -f "$E/$TRIAL"
+	TRIAL=$NEW+2-1.conf
 
-t rename-fails-soft-reboot-unrenamed
-# an unrenamed trial: the soft reboot counts it down first (R128), which fails too: OneShot, so it does not boot again
-world_ok
-unrenamed "$NEW+3.conf"
-stub mv 'exit 1'
-fx_uptime 500
-oneshot_reboot
-run_bless
-check 'OneShot the newest other blessed entry' oneshot_is "$OLD.conf"
-check '...before the graceful reboot' called 'reboot-after-oneshot '
-check 'bless-done' done_file
-TRIAL=$NEW+2-1.conf
+	t "rename-sync-fails-stays-up[$u]"
+	# the rename is in the page cache, and its sync fails: the next boot may find the counted name again
+	up_world
+	[ "$u" = counted ] || unrenamed "$NEW+3.conf"
+	stub sync 'case "$*" in "-f $TW_STICK") exit 1 ;; esac; exit 0'
+	run_bless
+	check 'the rename made' renamed_to "$NEW.conf"
+	stays_up "the sync of the rename of $TRIAL to $NEW.conf failed"
+	check 'the renamed entry not touched again' test -f "$E/$NEW.conf"
+	TRIAL=$NEW+2-1.conf
+done
 
-t rename-fails-soft-reboot-hold
-# a hold set meanwhile wins: no reboot
-world_ok
-stub mv 'echo held > "$TW_RUN/toweros.hold"; exit 1'
-fx_uptime 500
-run_bless
-check 'no reboot' not called_like '^reboot'
-check 'bless-done' done_file
-check 'said' logged 'toweros-bless: hold flag set'
 for tw in "$NEW.conf:a cut bless" "$NEW.conf.tmp:an older image's cut repair"; do
 	t "twin-not-blessed[${tw#*:}]"
 	# the trial's id has a twin (a cut rename's two names on one chain [E30]): entry_rename refuses it, nothing renamed.
@@ -1227,6 +1271,37 @@ for tw in "$NEW.conf:a cut bless" "$NEW.conf.tmp:an older image's cut repair"; d
 	check '...without the stick lock fd' eq "$(cat "$T/work/sc.ran" 2> /dev/null)" 'no-fd9'
 	rm -f "$T/work/sc.ran" "$E/${tw%%:*}" "$E/$NEW.conf"
 done
+
+t twin-unrenamed-passes
+# the two counted names a cut counting rename of sd-boot's leaves, the checks passing: the boot has its verdict, so
+# early's count of the boots without one goes, and a healthy host never falls back on it
+world_ok
+unrenamed "$NEW+3.conf"
+fx_entry "$NEW+2-1.conf" "title trial"
+fx_efivar_guid TowerOSEarlyFails "3.$NEW" "$TW_GUID_TW"
+stub chattr '[ -e "$TW_RUN/toweros.bless-done" ] || echo chattr-before-done >> "$T/calls"; exit 0'
+fx_uptime 500
+run_bless
+check 'the verdict: twin' grep -q " twin $NEW $TRIAL uptime=" "$TW_VARLOG/toweros/bless.log"
+check 'both names kept' test -f "$E/$NEW+3.conf" -a -f "$E/$NEW+2-1.conf"
+check 'no reboot' not called_like '^reboot'
+check 'no OneShot, no pin' eval 'no_oneshot && no_default'
+check "early's count deleted" test ! -e "$TW_EFIVARS/TowerOSEarlyFails-$TW_GUID_TW"
+check '...after bless-done' not called chattr-before-done
+check 'tower-stick-check started' sc_ran
+rm -f "$T/work/sc.ran"
+TRIAL=$NEW+2-1.conf
+
+t twin-count-not-deleted
+world_ok
+fx_entry "$NEW.conf" "title trial"
+fx_efivar_guid TowerOSEarlyFails "2.$NEW" "$TW_GUID_TW"
+stub chattr 'exit 0'
+stub rm 'case "$*" in *TowerOSEarlyFails*) exit 1 ;; esac; PATH=$REALPATH exec rm "$@"'
+fx_uptime 500
+run_bless
+check 'said' logged 'toweros-bless: could not delete TowerOSEarlyFails: '
+check 'up all the same' not called_like '^reboot'
 for tw in "$NEW+0-1.conf:L5:a cut mark_bad" "$NEW.conf:L5:a cut bless" "$NEW+0-1.conf:L9:a cut mark_bad, watchdog not held"; do
 	t "twin-mark-bad-still-reboots[${tw##*:}]"
 	# a trial that fails its checks with a twin of its id: mark_bad's rename is refused (nothing renamed), and the trial
@@ -1437,8 +1512,8 @@ check 'the mark left' mark_is "$NEW"
 check '...and the pin with it' pin_is "$OLD.conf"
 
 t trial-file-vanishes-before-rename
-# a failed rename like any other: the soft reboot ends the boot, gracefully (R18's backstop is for a trial file gone
-# before the soak, when bless never acts)
+# a failed rename like any other (R18's backstop is for a trial file gone before the soak, when bless never acts). No
+# write was refused: the line sends to the stick, not to a new one
 world_ok
 fx_uptime 530
 stub flock 'rm -f "$TW_STICK/loader/entries/'"$TRIAL"'"; exit 0'
@@ -1446,7 +1521,27 @@ run_bless
 check 'no rename' no_mv
 check 'stick back to ro' called "mount -o remount,ro $TW_STICK"
 check 'bless-done' done_file
-check 'graceful reboot' called 'reboot-after-wddrop '
+check 'no reboot' not called_like '^reboot'
+check 'not blessed, said' logged "toweros-bless: $NEW not blessed: $TRIAL is no longer on the stick (unplugged?): look at the stick before the next reboot, which may not boot"
+check 'tells nobody to replace it' not logged 'replace it'
+check 'the verdict' grep -q " not-renamed $NEW $TRIAL uptime=[0-9]* streak=6: $TRIAL is no longer on the stick\$" "$TW_VARLOG/toweros/bless.log"
+
+t twin-check-cut-short
+# entry_rename's rc 2 (a fork that failed: a host short of memory): nothing was written, and the stick is not at fault
+up_world
+_l=$TW_LIB
+printf '. "%s"\nentry_rename() { return 2; }\n' "$_l" > "$T/work/lib.sh"
+TW_LIB=$T/work/lib.sh
+run_bless
+TW_LIB=$_l
+check 'rc 0' eq "$rc" 0
+check 'no rename' no_mv
+check 'no reboot' not called_like '^reboot'
+check 'bless-done' done_file
+check 'stick back to ro' called "mount -o remount,ro $TW_STICK"
+check 'not blessed, said' logged "toweros-bless: $NEW not blessed: the check for twins before its rename was cut short, with no write tried: the next boot judges the trial again;"
+check 'tells nobody to replace the stick' not logged 'replace it'
+check 'the verdict' grep -q " not-renamed $NEW $TRIAL uptime=[0-9]* streak=6: the check for twins was cut short\$" "$TW_VARLOG/toweros/bless.log"
 
 t write-probe-fails
 world_ok

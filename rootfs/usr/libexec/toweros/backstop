@@ -5,7 +5,8 @@
 # Phase A, early guard (R12): every 5 s, until /run/toweros/early exists; at start + EARLY_GUARD_S → fire
 #   "toweros-early hung" (a D-state hang there is seen by neither the watchdog nor a hung-task detector).
 # Phase B, trial deadline: only with /run/toweros/backstop.trial. Every 10 s: exit silently on
-#   /run/toweros.bless-done, a hold flag or /run/toweros/backstop.disarm; at start + BACKSTOP_S → fire
+#   /run/toweros.bless-done, a hold flag or /run/toweros/backstop.disarm (early: no other blessed entry; bless: the
+#   trial passed, before it writes the stick); at start + BACKSTOP_S → fire
 #   "trial not blessed after 12 min". Both deadlines are constants (check.sh class 15 holds them).
 # Fire: tw_log; wd_drop first, which never blocks, so that softdog bounds what follows (early may hang in an efivarfs
 # call, holding its lock), then a sysrq guard (lib.sh's tw_sysrq_guard, no stand-down), which bounds it with no

@@ -292,7 +292,7 @@ reboot/poweroff ─ ::shutdown: toweros-deadline (hold; SIGKILL watchdog daemon)
 | `toweros.bless-done`: bless | backstop | disarms the trial deadline |
 | `toweros/early`: toweros-early | backstop, tower-health | `ok` or the reason, before any shell, stop or reboot |
 | `toweros/trial`, `trial.unrenamed`: toweros-early | bless, backstop, tower-health | this trial's entry file name |
-| `toweros/backstop.{trial,disarm}`: toweros-early | backstop | deadline armed; disarmed |
+| `toweros/backstop.{trial,disarm}`: toweros-early; `disarm` bless too (the trial passed) | backstop | deadline armed; disarmed |
 | `toweros/last-shutdown`: tower-state | tower-health | `clean`/`unclean`/`unknown` |
 | `toweros/last-reboot`: toweros-early | tower-state | the previous boot's records, boots' fields: `hard-reboot=`, `bless=`, `maintenance-stop=` (R190) |
 | `toweros/stick.lock`: bless, gen.sh's `gen_install` (tower-update, tower-config boot, a switch's confirm), tower-config edit and switch, tower-reboot (flock) | — | serialises the stick's writers |
@@ -468,16 +468,16 @@ fail, logged. The soft check S1 arpings the router (`HOST_GW4`). Every boot runs
   uptime ≥ `BLESS_AT_S` (540) after 6 passing iterations with S1 passing now; at `BLESS_DEADLINE_S` (600) a failing
   L-check **marks bad**, anything else **soft-reboots**. A panic after bless is a monitor's to report.
 - **Bless:** a write probe to `/var/log/toweros/bless.log` + `sync -f`, no timeout (a suspended pool blocks it: the
-  backstop ends the boot); the stick lock; the hold again; rw; bless's mark of this id cleared, then `twin_pin`'s pin, a
-  Default naming that fallback, no other (`unpin`; a clear that fails is logged, with the way by hand); `entry_rename`
-  to `<id>.conf`, sync, ro; bless-done; the `blessed` line and verdict; then `TowerOSNewTrial` and `TowerOSEarlyFails`
-  deleted (R184, R201). A stick lock that cannot be taken (its file does not open, or `flock` fails twice) is logged and
-  the hold read all the same; the bless is tried again each poll, and with no lock by the deadline it soft-reboots
-  (`no stick lock to bless it`). A twin refusing the rename (§3.1, R178) fails no check: bless-done, the verdict `twin`
-  in `bless.log`, `tower-stick-check` started apart, and no reboot: the host runs on unblessed, the trial keeps its
-  counter (§3.14's `tower_boot`). A stick that does not remount rw, or any other failed rename, takes the soft reboot's
-  path (`the trial passed: not blessed (…)`). A bless-done that cannot be written is logged and the run goes on to its
-  reboot on a verdict's path; the backstop, left armed, then ends the boot.
+  backstop ends the boot); the stick lock; the hold again; `backstop.disarm`, said (a slow stick is no failure, R210);
+  rw; bless's mark of this id cleared, then `twin_pin`'s pin, a Default naming that fallback, no other (`unpin`; a clear
+  that fails is logged, with the way by hand); `entry_rename` to `<id>.conf`, sync, ro; bless-done; the `blessed` line
+  and verdict; then `TowerOSNewTrial` and `TowerOSEarlyFails` deleted (R184, R201). A stick lock that cannot be taken
+  (its file does not open, or `flock` fails twice) is logged and the hold read all the same; the bless is tried again
+  each poll; with no lock by the deadline it soft-reboots (`no stick lock to bless it`). **A stick that refuses the
+  bless of a trial that passed** (a twin (§3.1, R178), no remount rw, a failed rename or sync) reboots nothing, as the
+  next boot needs it (R210): ro, bless-done, the verdict `twin`, `stick-refused` or `not-renamed` (no write tried), the
+  way out logged, `tower-stick-check` started apart, early's count (9b) deleted; the trial runs on, its counter kept
+  (§3.14's `tower_boot`). A bless-done that cannot be written is logged; the backstop, if armed, ends the boot.
 - **Mark bad:** under the lock, rename to `<id>+0-<done>.conf` (a trial on its last try has that name already: left as
   it is); when that fails, `LoaderEntryOneShot` = the newest other blessed entry, and when a twin refused it, `twin_pin`
   (R178 item 5): the mark `TowerOSFailedTrial` = the id (when it fails, the pin only with a counter-less twin of the
