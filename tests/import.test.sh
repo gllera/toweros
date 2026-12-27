@@ -182,7 +182,8 @@ check 'probe argv' called 'zpool list -H -o name hdd'
 check 'exact import argv for hdd' called "$IMPORT_HDD"
 check 'never "import nvme hdd"' not called_like 'import.*nvme'
 check 'one import only' eq "$(ncalls '^zpool import')" 1
-check 'zfs mount -a after the import' before "$IMPORT_HDD" 'zfs mount -a'
+check "hdd's datasets mounted after the import" before "$IMPORT_HDD" 'zfs mount -R hdd'
+check '...and no other pool'"'"'s' not called 'zfs mount -a'
 check 'samba=0 → no samba' not called_like '^rc-service'
 
 t ih-already-imported
@@ -190,7 +191,7 @@ setup
 echo 0 > "$T/stub/zpool.list.rc"
 ih
 check 'no import' not called_like '^zpool import'
-check 'zfs mount -a' called 'zfs mount -a'
+check 'zfs mount -R hdd' called 'zfs mount -R hdd'
 
 t ih-import-fails
 setup
@@ -215,7 +216,7 @@ ih
 check 'rc 0 (never fatal)' eq $? 0
 check 'logged to syslog' called_like '^logger -t zfs-import-hdd '
 check 'logged to kmsg' logged 'toweros-zfs-import-hdd: '
-check '...with zfs'"'"'s stderr' logged "toweros-zfs-import-hdd: zfs mount -a after the hdd import failed (not fatal): $ERR\$"
+check '...with zfs'"'"'s stderr' logged "toweros-zfs-import-hdd: zfs mount -R hdd failed (not fatal): $ERR\$"
 check 'samba not started' not called_like '^rc-service'
 
 t ih-samba
@@ -224,7 +225,7 @@ printf 'tailscale=0\nsamba=1\n' > "$TW_ETC/toweros-features"
 ih
 check 'rc 0' eq $? 0
 check 'rc-service samba start' called 'rc-service samba start'
-check 'samba after the mount' before 'zfs mount -a' 'rc-service samba start'
+check 'samba after the mount' before 'zfs mount -R hdd' 'rc-service samba start'
 
 t ih-samba-fails
 setup
@@ -244,7 +245,7 @@ printf 'samba=1\nnfs=1\ntailscale=0\n' > "$TW_ETC/toweros-features"
 ih
 check 'rc 0' eq $? 0
 check 'rc-service nfs start' called 'rc-service nfs start'
-check 'nfs after the mount' before 'zfs mount -a' 'rc-service nfs start'
+check 'nfs after the mount' before 'zfs mount -R hdd' 'rc-service nfs start'
 check 'samba first, then nfs' before 'rc-service samba start' 'rc-service nfs start'
 
 t ih-nfs-off
@@ -297,13 +298,13 @@ ds tank on no - /mnt/tank
 ds 'tank/a b' on no available '/mnt/tank/a b'
 ih
 check 'rc 0' eq $? 0
-check 'each its own command, hdd first' in_order "^$IMPORT hdd\$" '^zfs mount -a$' "^$IMPORT tank\$" "^$IMPORT media.2\$"
+check 'each its own command, hdd first' in_order "^$IMPORT hdd\$" '^zfs mount -R hdd$' "^$IMPORT tank\$" "^$IMPORT media.2\$"
 check 'three imports: never nvme, nor a word of a vdevs' eq "$(ncalls '^zpool import')" 3
 check 'never forced' not called_like '^zpool import.* -f'
 check 'its datasets mounted, one by one' called 'zfs mount tank'
 check '...a name with a blank too' called 'zfs mount tank/a b'
 check '...after its import' before "$IMPORT tank" 'zfs mount tank'
-check "one 'zfs mount -a' only, hdd's" eq "$(ncalls '^zfs mount -a')" 1
+check "none of it by hdd's own mount" not called 'zfs mount -a'
 check 'samba and nfs after the last pool' in_order "^$IMPORT media.2\$" '^rc-service samba start$' '^rc-service nfs start$'
 check 'logged' logged 'toweros-zfs-import-hdd: tank imported$'
 

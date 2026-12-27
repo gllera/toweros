@@ -71,11 +71,12 @@ fi
 
 hdd=
 if import_pool hdd; then
-	if tw_try zfs mount -a; then
+	# not -a: in a later run (a restart of the service) the other pools are imported, and it would mount all of theirs
+	if tw_try zfs mount -R hdd; then
 		say "hdd imported and mounted"
 		hdd=1
 	else
-		say "zfs mount -a after the hdd import failed (not fatal)${TW_ERR:+: $TW_ERR}"
+		say "zfs mount -R hdd failed (not fatal)${TW_ERR:+: $TW_ERR}"
 	fi
 fi
 
