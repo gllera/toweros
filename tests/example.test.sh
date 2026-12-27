@@ -316,6 +316,17 @@ fresh_neg; chmod 0755 "$W/neg/root/.ssh"
 check '(c) root/.ssh not 0700' lcn 'root/.ssh is not 0700 0:0'
 fresh_neg; grep -v 'scrub hdd' "$W/neg/etc/crontabs/root" > "$W/x"; cat "$W/x" > "$W/neg/etc/crontabs/root"
 check '(d) a missing scrub line' lcn 'etc/crontabs/root lacks the scrub line of pool hdd'
+# a site's own crontab: the line as sites/README.md prints it, whatever its blanks, as crond reads it
+for l in '0 3 19 * * /usr/sbin/zpool scrub hdd' ' 0  3\t19 *  *\t /usr/sbin/zpool  scrub hdd ' '0 3 19 * * /usr/sbin/zpool scrub hdd # monthly'; do
+	fresh_neg; { cat "$W/x"; printf "$l\\n"; } > "$W/neg/etc/crontabs/root"
+	TW_FETCH_SKIP=1 layer_checks "$W/full.recs" "$W/neg" > "$W/neg.out"
+	check "(d) the scrub line written '$l'" eq "$?:$(cat "$W/neg.out")" '0:'
+done
+for l in '0 3 18 * * /usr/sbin/zpool scrub hdd' '#0 3 19 * * /usr/sbin/zpool scrub hdd' '0 3 19 * * /usr/sbin/zpool scrub hdd2' \
+	'0 3 19 * * /usr/sbin/zpool scrub -s hdd' '10 3 19 * * /usr/sbin/zpool scrub hdd'; do
+	fresh_neg; { cat "$W/x"; printf "$l\\n"; } > "$W/neg/etc/crontabs/root"
+	check "(d) '$l' is not the scrub line" lcn 'etc/crontabs/root lacks the scrub line of pool hdd'
+done
 fresh_neg; echo elsewhere > "$W/neg/etc/localtime"
 check '(d) a wrong localtime' lcn 'etc/localtime is not zoneinfo/UTC'
 fresh_neg; mkdir -p "$W/neg/usr/share/man/man1"; : > "$W/neg/usr/share/man/man1/x.1"

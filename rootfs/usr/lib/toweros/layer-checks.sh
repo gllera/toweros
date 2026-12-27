@@ -28,7 +28,8 @@
 #   (b) sshd_config holds the ListenAddress, AllowUsers and PermitRootLogin lines render_edits writes (and no other
 #       of those keys, an Include's files read, none under a Match); the base's own lines are base_sshd's, (g)
 #   (c) with [user root] keys: root/.ssh/authorized_keys is the keys exactly, 0600 0:0, in a 0700 root/.ssh
-#   (d) each [pool] scrub-day line is in etc/crontabs/root; etc/localtime equals usr/share/zoneinfo/<timezone>
+#   (d) each [pool] scrub-day line is in etc/crontabs/root, whatever its blanks (has); etc/localtime equals
+#       usr/share/zoneinfo/<timezone>
 #   (e) every enabled module has its module.conf in ROOT (usr/share/toweros/modules/ or etc/toweros/site/modules/),
 #       and it parses; then every module's [fetch], enabled or not, from ROOT's copies of those two dirs, is the
 #       base's file (the build lays every module's): mod_pins_check, check.sh class 3's own, its lines as MESSAGE
@@ -251,7 +252,7 @@ layer_checks() {
 		_sec_scrub "$_lc_recs" "$_lc_p" > "$_lc_t/cron"
 		[ -s "$_lc_t/cron" ] || continue
 		_lc_plain etc/crontabs/root || continue
-		grep -qxF -f "$_lc_t/cron" "$_lc_root/etc/crontabs/root" 2> /dev/null ||
+		has "$_lc_root/etc/crontabs/root" "^$(tr '\t' ' ' < "$_lc_t/cron" | sed 's/[.*]/\\&/g')\$" > /dev/null ||
 			_lc_fail "etc/crontabs/root lacks the scrub line of pool $_lc_p"
 	done
 	_lc_tz=$(_sec_tz "$_lc_recs")
