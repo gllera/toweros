@@ -15,7 +15,9 @@ IMPORT_HDD='zpool import -N -d /dev/disk/by-id -o cachefile=none hdd'
 # rc-service prints $T/stub/zpool.import.err, zfs.err or rc-service.err on stderr, when there is one; rc-service keeps
 # where its stderr goes in $T/stub/rc-service.fd2. $T/stub/zpool.import.rc.POOL and .err.POOL are one pool's own;
 # `zfs list … POOL` prints POOL's lines of $T/stub/zfs.list (no file: rc 1), by mountpoint only when asked to, and
-# `zfs mount DS` fails when DS is a line of $T/stub/zfs.nomount; it reads its stdin whole, as a command may
+# `zfs mount DS` fails when DS is a line of $T/stub/zfs.nomount; it reads its stdin whole, as a command may. An import of
+# POOL does not end while $T/stub/zpool.hang.POOL is there, nor does any `zfs list`, as in the kernel (30 s at most:
+# this suite must end)
 setup() {
 	for s in einfo ewarn eerror ebegin eend logger after before need use; do stub "$s"; done
 	stub rc-service 'readlink "/proc/$$/fd/2" > "$T/stub/rc-service.fd2"
@@ -25,6 +27,8 @@ exit "$r"'
 	stub zfs 'case "$1 $2" in
 "list "*)
 	for p; do :; done
+	h=0
+	while ls "$T"/stub/zpool.hang.* > /dev/null 2>&1 && [ "$h" -lt 300 ]; do PATH=$REALPATH sleep 0.1; h=$((h + 1)); done
 	[ -f "$T/stub/zfs.list" ] || exit 1
 	awk -F "\t" -v p="$p" "\$1 == p || index(\$1, p \"/\") == 1" "$T/stub/zfs.list" |
 		case "$*" in *"-s mountpoint "*) sort -t "$(printf "\t")" -k 5 ;; *) cat ;; esac
@@ -40,6 +44,8 @@ list) exit "$(cat "$T/stub/zpool.list.rc" 2>/dev/null || echo 1)" ;;
 import) n=$(cat "$T/stub/zpool.import.n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T/stub/zpool.import.n"
 	ok=$(cat "$T/stub/zpool.import.ok_at" 2>/dev/null); [ -n "$ok" ] && [ "$n" -ge "$ok" ] && exit 0
 	for p; do :; done
+	h=0
+	while [ -e "$T/stub/zpool.hang.$p" ] && [ "$h" -lt 300 ]; do PATH=$REALPATH sleep 0.1; h=$((h + 1)); done
 	r=$(cat "$T/stub/zpool.import.rc.$p" 2> /dev/null || cat "$T/stub/zpool.import.rc" 2>/dev/null || echo 0)
 	[ "$r" = 0 ] || [ ! -f "$T/stub/zpool.import.err.$p" ] || { cat "$T/stub/zpool.import.err.$p" >&2; exit "$r"; }
 	[ "$r" = 0 ] || [ ! -f "$T/stub/zpool.import.err" ] || cat "$T/stub/zpool.import.err" >&2
@@ -293,10 +299,12 @@ check 'only an exact samba=1 line counts' not called_like '^rc-service'
 
 # ================================================================ import-hdd: the site's other pools (R209)
 IMPORT='zpool import -N -d /dev/disk/by-id -o cachefile=none'
-# imports NAME…: /etc/toweros/import-pools as sections.sh writes it, the pools whose section says import = yes
+# imports NAME…: /etc/toweros/import-pools as sections.sh writes it, the pools whose section says import = yes; a second
+# of import-hdd's wait for them is 0.05 s here
 imports() {
 	mkdir -p "$TW_ETC/toweros"
 	printf '%s\n' "$@" > "$TW_ETC/toweros/import-pools"
+	stub sleep 'PATH=$REALPATH sleep 0.05'
 }
 # declared NAME…: /etc/toweros/pools, every pool the site declares: a line "NAME<tab>vdevs or -"
 declared() { mkdir -p "$TW_ETC/toweros"; for p; do printf '%s\tmirror /dev/disk/by-id/ata-%s-A tank\n' "$p" "$p"; done > "$TW_ETC/toweros/pools"; }
@@ -333,6 +341,8 @@ check '...after its import' before "$IMPORT tank" 'zfs mount tank'
 check "none of it by hdd's own mount" not called 'zfs mount -a'
 check 'samba and nfs after the last pool' in_order "^$IMPORT media.2\$" '^rc-service samba start$' '^rc-service nfs start$'
 check 'logged' logged 'toweros-zfs-import-hdd: tank imported$'
+check 'not waited for once they are done' [ "$(ncalls '^sleep 1$')" -lt 120 ]
+check '...nor said to be late' not logged 'has not ended'
 
 t ih-other-already-imported
 setup
@@ -426,6 +436,32 @@ check '...with its mountpoint' logged 'toweros-zfs-import-hdd: tank/bad9 is not 
 check 'the others mounted' eq "$(ncalls '^zfs mount tank/good')" 11
 check 'not what mount -a leaves out' not called_like '^zfs mount tank/\(off\|noauto\|legacy\|none\|locked\)'
 check 'a mount that fails is said' logged 'toweros-zfs-import-hdd: zfs mount of tank/z failed (not fatal): cannot mount tank/z$'
+
+t ih-other-hangs # an import whose disk does not answer cannot be killed, and every zfs command waits for it, nfs's own too
+setup
+imports tank
+printf 'samba=1\nnfs=1\n' > "$TW_ETC/toweros-features"
+ds tank on no - /mnt/tank
+: > "$T/stub/zpool.hang.tank"
+stub sleep
+ih &
+ih_pid=$!
+n=0
+while ! called 'rc-service samba start' && [ "$n" -lt 100 ]; do "$SLEEP_BIN" 0.1; n=$((n + 1)); done
+check 'samba started, tank still being imported' called 'rc-service samba start'
+check '...after 120 s' eq "$(ncalls '^sleep 1$')" 120
+check 'said why' logged 'toweros-zfs-import-hdd: the import of the other pools has not ended after 120 s: samba starts now, nfs once zfs answers$'
+"$SLEEP_BIN" 0.5
+check 'nfs not started: stuck in its start, it would hold up a shutdown' not called 'rc-service nfs start'
+check 'tank not imported yet' not logged 'tank imported'
+rm "$T/stub/zpool.hang.tank"
+wait "$ih_pid"
+check 'rc 0' eq $? 0
+check 'the disk answers: nfs started' called 'rc-service nfs start'
+n=0
+while ! called 'zfs mount tank' && [ "$n" -lt 50 ]; do "$SLEEP_BIN" 0.1; n=$((n + 1)); done
+check '...tank imported and mounted all the same' called 'zfs mount tank'
+"$SLEEP_BIN" 0.3 # the import's last lines, before the next case resets $T
 
 t ih-other-no-list
 setup

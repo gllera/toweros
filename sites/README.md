@@ -234,6 +234,10 @@ Before you write `import = yes`:
 
 - **Never for a pool whose disk a VM gets.** Both systems would write to it, and that destroys it. Nothing stops you:
   the import does not see the VM, nor the VM's start the import.
+- **A disk that hangs.** One that fails is no problem. One that does not answer blocks the `zpool` and `zfs` commands of
+  the whole host until it does. samba starts after 120 s all the same, but nfs, whose start needs them, only once the
+  disk answers. The first boot of a new base or generation can fail its trial then, and the host goes back to the one
+  before.
 - **A pool from another system** that was not exported there is refused, when that system has a hostid. Once no other
   system uses the pool, run `zpool import -f -N NAME` once, then reboot. Always with `-N`: without it the import mounts
   every dataset at once, wherever its mountpoint says.

@@ -4,7 +4,10 @@
 # mounts its datasets; then each pool of /etc/toweros/import-pools, whose section of the site says import = yes (R209;
 # any other the site declares is left alone), one at a time, whatever became of hdd; then, with hdd imported and
 # mounted, starts samba when the image has samba=1 and nfs when it has nfs=1 (R149; lib.sh's hdd_services names them),
-# whose shares may be on any of these pools.
+# whose shares may be on any of these pools: they wait for those imports, 120 s at most. An import whose disk does not
+# answer cannot be killed, and holds a lock of the kernel's meanwhile: zpool and zfs commands wait for it, bless's too.
+# nfs's own start runs one, so nfs is started only once they answer: OpenRC waits for a service that is starting before
+# it stops what that one needs, 60 s each time, and a reboot would run into the watchdog. Nothing waits for this program.
 # Another pool may come from another system. It is never forced: `zpool import` refuses one that another system used
 # last, and the line says what to do once by hand. Its datasets are mounted one by one, those `zfs mount -a` would
 # mount, except one whose mountpoint would hide a part of the running system (on_system).
@@ -81,17 +84,33 @@ if import_pool hdd; then
 	fi
 fi
 
-# a name a line, none with a blank (site.sh's sc_name_ok), nor nvme or hdd (layer_refusals); no file, no such pool
-# shellcheck disable=SC2013
-for p in $(cat "$TW_ETC/toweros/import-pools" 2> /dev/null); do
-	import_pool "$p" || continue
-	say "$p imported"
-	mount_pool "$p"
-done
+# import_others: a name a line, none with a blank (site.sh's sc_name_ok), nor nvme or hdd (layer_refusals)
+import_others() {
+	# shellcheck disable=SC2013
+	for p in $(cat "$TW_ETC/toweros/import-pools"); do
+		import_pool "$p" || continue
+		say "$p imported"
+		mount_pool "$p"
+	done
+}
+late=
+if [ -f "$TW_ETC/toweros/import-pools" ]; then
+	import_others &
+	_o=$! _n=0
+	while [ "$_n" -lt 120 ] && kill -0 "$_o" 2> /dev/null; do
+		sleep 1
+		_n=$((_n + 1))
+	done
+	if kill -0 "$_o" 2> /dev/null; then
+		say "the import of the other pools has not ended after $_n s: samba starts now, nfs once zfs answers"
+		late=1
+	fi
+fi
 
 [ -n "$hdd" ] || exit 0
 for s in $(hdd_services); do
 	grep -qx "$s=1" "$TW_ETC/toweros-features" 2> /dev/null || continue
+	[ "$s$late" != nfs1 ] || zfs list -H -o name hdd > /dev/null 2>&1 # ends when zfs answers
 	if rc-service "$s" start; then
 		say "$s started"
 	else

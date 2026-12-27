@@ -500,7 +500,7 @@ failed try's kmsg line and the final failure's eerror. No export at shutdown; no
 Backgrounded after libvirtd: 1. noimport → exit; 2. `hdd` alone (`zpool import nvme hdd` renames nvme to hdd), then
 `zfs mount -R hdd`; 3. each pool of `/etc/toweros/import-pools` (`import = yes`), hdd or not: imported so, never `-f`,
 its datasets mounted one by one, but none that would hide the running system, nvme or hdd (R209); 4–5. with hdd, once 3
-ends: `rc-service samba|nfs start`, if on. A failure is only logged.
+ends (samba after 120 s at most, nfs once `zfs` answers): `rc-service samba|nfs start`, if on. A failure is only logged.
 
 ### 3.9 `tower-state` (`etc/init.d/tower-state`)
 
