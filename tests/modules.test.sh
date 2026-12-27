@@ -1366,6 +1366,9 @@ for l in 'DEVICESCAN' '\t DEVICESCAN -a' '/dev/x -a\nDEVICESCAN -m root' '\\\nDE
 	check '  its line' eq "$(cat "$W/out")" 'check: FAIL module smartd: smartd.conf has DEVICESCAN'
 	check '  and smartd is not run' test ! -e "$SR/smartd.ran"
 done
+# the check's own last word in the file: smartd's message for a line that holds it would read as the end
+check 'a line that holds the last word of the check: rc 1' eq "$(smck "$D1\n$D2\n/dev/x-toweros-end -Z\n")" 1
+check '  its line' eq "$(cat "$W/out")" 'check: FAIL module smartd: smartd.conf has -toweros-end, which marks its end in this check'
 check 'a device option that is not in the file (a site'"'"'s own smartd.conf): rc 1' eq "$(smck "$D1\n")" 1
 check '  its line' eq "$(cat "$W/out")" "check: FAIL module smartd: smartd.conf lacks: $D2"
 # a list that names no disk, which smartd would read and then watch nothing

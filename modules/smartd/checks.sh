@@ -19,6 +19,7 @@ checks() {
 		fail "smartd.conf has DEVICESCAN"
 		return
 	fi
+	! grep -q -e -toweros-end "$_f" || { fail "smartd.conf has -toweros-end, which marks its end in this check"; return; }
 	printf '%s\n' "$OPT_device" | while IFS= read -r _l; do
 		[ -n "$_l" ] || continue
 		grep -qxF -- "$_l" "$_f" 2> /dev/null || fail "smartd.conf lacks: $_l"
