@@ -1117,8 +1117,13 @@ stickgen "$TRY" "$B1" +2-1
 fx_efivar LoaderEntrySelected "$TRY.conf"
 : > "$T/calls"
 tc switch
-check 'refused: a trial runs' swrefused "$TRY is a trial bless has not kept yet: wait for bless, or tower-config boot"
+check 'refused: a trial runs' \
+	swrefused "$TRY is a trial bless has not kept yet: wait for bless, which judges it within about ten minutes of its boot\$"
 check 'no build' not called_like '^lb '
+# (tower-config boot is no way out: it refuses such a boot too)
+tc boot
+check 'boot refuses too' eq "$rc" 2
+check "...gen_install's line" has "$T/work/err" "^gen: a trial is pending: $TRY+2-1.conf"
 t switch-pending-refused
 world
 motd
@@ -1276,14 +1281,24 @@ motd
 stickgen "$TRY" "$B0" +3
 : > "$T/calls"
 tc switch
-check 'refused: a trial of another base' \
-	swrefused "a trial is pending: $TRY+3.conf: reboot into it first, or replace it with tower-config boot\$"
+check 'refused: a trial of another base, which a boot on that base replaces' \
+	swrefused "a trial is pending: $TRY+3.conf: reboot into it first, or replace it with tower-config boot --base $B0\$"
 check 'no build' not called_like '^lb '
 stickgen "$TRY" "$B1" +2-1
 rm "$E/$TRY+3.conf"
 tc switch
-check 'refused: a trial of the running base that booted once' \
-	swrefused "a trial is pending: $TRY+2-1.conf: reboot into it first, or replace it with tower-config boot\$"
+check 'refused: a trial of the running base that booted once, which no boot replaces' \
+	swrefused "a trial is pending: $TRY+2-1.conf: reboot into it first\$"
+t switch-other-trial-way-out
+# the command that refusal names works: the trial of the other base is replaced; a plain boot's refuses
+world
+motd
+stickgen "$TRY" "$B0" +3
+tc boot
+check 'boot on the running base: refused' has "$T/work/err" "^gen: a trial is pending: $TRY+3.conf"
+tc boot --base "$B0"
+check 'boot --base: rc 0' eq "$rc" 0
+check '...the trial replaced' eq "$(lsd "$E")" "memtest.conf $OLD.conf $RUN.conf $NEW+3.conf "
 for tw in "$E/$RUN.conf:$E/$RUN.conf.tmp:loader/entries/$RUN.conf.tmp" "$G/$OLD:$G/$OLD.tmp:gen/$OLD.tmp"; do
 	t "switch-twin-refused[${tw##*:}]"
 	# a twin on the stick: the confirm (gen_install --switch) would refuse it after the live apply, and the change go

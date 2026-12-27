@@ -423,7 +423,7 @@ cmd_switch() {
 
 	# 1: the checks, nothing written
 	[ -f "$S/loader/entries/$run.conf" ] ||
-		refuse "$run is a trial bless has not kept yet: wait for bless, or tower-config boot"
+		refuse "$run is a trial bless has not kept yet: wait for bless, which judges it within about ten minutes of its boot"
 	no_switch 'tower-config confirm keeps it'
 	mkdir -p "$TW_RUN/toweros"
 	tw_stick_fd || refuse "another stick writer is running (cannot open the lock)"
@@ -436,8 +436,17 @@ cmd_switch() {
 	# gen_install's rule, narrowed: an untried trial on the running base is none (the confirm replaces it: --replace)
 	# only when it is the live generation's, a kept switch's own, which is what runs. Any other one, a tower-config boot
 	# trial above all, may carry the very change: a switch left unconfirmed would reboot into it
-	f=$(gen_trial_pending --id "$live" "$b") &&
-		refuse "a trial is pending: $f: reboot into it first, or replace it with tower-config boot"
+	if f=$(gen_trial_pending --id "$live" "$b"); then
+		why="a trial is pending: $f: reboot into it first"
+		# an untried one, tower-config boot replaces from its own base (gen_install --replace); a tried one, nothing does
+		entry_parse "$f"
+		if [ -z "$E_DONE" ]; then
+			tb=$(gen_base "$E_ID")
+			why="$why, or replace it with tower-config boot"
+			[ "$tb" = "$b" ] || why="$why --base $tb"
+		fi
+		refuse "$why"
+	fi
 	# gen_install's twin rule too: its --switch, the confirm, would refuse a twin after the live apply
 	gen_twins_said tower-config || exit 2
 	from=$(sw_next_boot) ||

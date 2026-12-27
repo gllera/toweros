@@ -220,9 +220,10 @@ A switch refuses, with nothing written and each reason on a line:
 
 - **The state of the machine:** a running generation that bless has not kept yet; a pending trial (a failed trial's
   marked names are none: see "A failed trial with a twin"), but a kept switch's own, which the next confirm replaces
-  (`a trial is pending: <entry>: reboot into it first, or replace it with tower-config boot`: a `boot` trial may hold
-  the very change, which the switch's reboot would then boot); a pending switch; another writer of the stick; a twin on
-  the stick (below); or no entry that the stick would boot next.
+  (`a trial is pending: <entry>: reboot into it first`: a `boot` trial may hold the very change, which the switch's
+  reboot would then boot); a pending switch; another writer of the stick; a twin on the stick (below); or no entry that
+  the stick would boot next. `tower-config boot` is a way out only of a trial that never booted, and the refusal then
+  offers it, with `--base <id>` for a trial on another base; while a trial runs, wait for bless.
 - **The site:** `site/` that holds what runs (`nothing to switch`), or that does not build.
 - **A change that only a boot applies,** for which the refusal offers `tower-config boot`:
   - a removed file (a disabled module, say, or a file set back to the base's own bytes, which the layer then no longer
