@@ -630,6 +630,13 @@ rm "$E/$TRY+3.conf"
 stickgen "$TRY" "$B1" +2-1
 check '--id its own id, booted once: pending' eq "$(gtp --id "$TRY" "$B1")" "$TRY+2-1.conf"
 check '--below a newer base, booted once: pending' eq "$(gtp --below "$NB")" "$TRY+2-1.conf"
+rm "$E/$TRY+2-1.conf"
+stickgen "$TRY" "$B1" +1-2
+check 'one try left: pending' eq "$(gtp "$B1")" "$TRY+1-2.conf"
+rm "$E/$TRY+1-2.conf"
+stickgen "$TRY" "$B1" +0-3
+gtp "$B1" > /dev/null
+check 'no try left: none' eq "$?" 1
 gtp --id > /dev/null
 check 'usage: --id takes an id' eq "$?" 2
 check '...said' eq "$(cat "$T/work/err")" 'gen: usage: gen_trial_pending [--id ID] [--below NEWBASE] [BASE]'
