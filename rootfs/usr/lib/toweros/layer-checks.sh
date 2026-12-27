@@ -13,11 +13,13 @@
 #   preflight has said those.
 #
 # layer_names SITEDIR   no name in the site, which the stick holds in site/, is one its FAT cannot hold: one with a
-#   control character or one of : * ? " < > |, one that ends in a dot or a blank, one beside another that differs in its
-#   case alone (each fails with the image's vfat; the builder's mtools too, but for a dot after another dot or a blank,
-#   which it writes and no host can then read). Not what mtools alone cannot write (con, é), as a host's site may have
-#   it: mkstick.sh names those. A tab, a newline and a backslash are layer_diff's. One "check: FAIL layer: …" line each
-#   on stdout. rc 0 none, 1 at least one.
+#   control character or one of : * ? " < > |, or one that ends in a dot or a blank (each fails with the image's vfat;
+#   the builder's mtools too, but for a dot after another dot or a blank, which it writes and no host can then read).
+#   On the build box (no etc/toweros-manifest) no two names of a directory differ in their case alone either: mtools
+#   cannot write both, so no stick is made of the site, but a host's vfat keeps such a pair unless both fit 8.3, and its
+#   site may have one. What else mtools alone cannot write (con, é) mkstick.sh names. A tab, a newline and a backslash
+#   are layer_diff's. One "check: FAIL layer: …" line each on stdout. rc 0 none, 1 at least one. The build's preflight
+#   (site_validate) runs it too, before anything is built.
 #
 # layer_hidden RECS ROOT SITEDIR   one "layer: NOTE: …" line on stderr per file of the site's rootfs/, or of an enabled
 #   site module's files/, at or under a mountpoint of ROOT's state-mounts (or /var/lib/nfs with [module nfs], whose init
@@ -144,15 +146,19 @@ layer_run_checks() {
 }
 
 layer_names() {
-	! (cd "$1" && find .) | sed -n 's|^\./||p' | LC_ALL=C sort | LC_ALL=C awk '
-		function no(why) { print "check: FAIL layer: the stick\047s FAT cannot hold the name " $0 why }
+	_ln_h=0
+	[ ! -f "${TW_ETC:-/etc}/toweros-manifest" ] || _ln_h=1
+	! (cd "$1" && find .) | sed -n 's|^\./||p' | LC_ALL=C sort | LC_ALL=C awk -v host="$_ln_h" '
+		function no(why) { print "check: FAIL layer: the stick\047s FAT cannot hold the name " $0 ": " why }
 		{
 			base = $0
 			sub(/.*\//, "", base)
 			id = substr($0, 1, length($0) - length(base)) tolower(base)
-			if (base ~ /[:*?"<>|\001-\010\013-\037]/) no(": it has one of : * ? \" < > | or a control character")
-			else if (base ~ /[. ]$/) no(": it ends in a dot or a blank")
-			else if (id in seen) no(" beside " seen[id] ": they differ in their case alone")
+			if (base ~ /[:*?"<>|\001-\010\013-\037]/) no("it has one of : * ? \" < > | or a control character")
+			else if (base ~ /[. ]$/) no("it ends in a dot or a blank")
+			else if (!host && id in seen)
+				print "check: FAIL layer: " $0 " and " seen[id] " differ in their case alone: the build\047s FAT" \
+					" tools cannot write both to a stick: rename or remove one"
 			else seen[id] = $0
 		}' | grep .
 }
@@ -252,7 +258,10 @@ layer_checks() {
 		_sec_scrub "$_lc_recs" "$_lc_p" > "$_lc_t/cron"
 		[ -s "$_lc_t/cron" ] || continue
 		_lc_plain etc/crontabs/root || continue
-		has "$_lc_root/etc/crontabs/root" "^$(tr '\t' ' ' < "$_lc_t/cron" | sed 's/[.*]/\\&/g')\$" > /dev/null ||
+		# has squeezes every [[:space:]], but crond's blanks are a space and a tab: a CR at the line's end (a file with
+		# Windows line endings) would be part of the pool's name. Not in has: sshd, whose file it reads too, drops a CR
+		cat "$_lc_root/etc/crontabs/root" 2> /dev/null | tr '\013\014\015' '???' > "$_lc_t/root"
+		has "$_lc_t/root" "^$(tr '\t' ' ' < "$_lc_t/cron" | sed 's/[.*]/\\&/g')\$" > /dev/null ||
 			_lc_fail "etc/crontabs/root lacks the scrub line of pool $_lc_p"
 	done
 	_lc_tz=$(_sec_tz "$_lc_recs")

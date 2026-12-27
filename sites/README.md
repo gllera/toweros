@@ -512,9 +512,10 @@ A mode in `perms` does not make a file secret. The site directory is kept in git
 - A path whose name holds a tab, a newline or a backslash is refused, and so is a link whose target holds a space,
   a tab or a newline: the layer's records are lines of fields separated by spaces.
 - A name the stick's FAT cannot hold is refused, anywhere in the site directory (`the stick's FAT cannot hold the name
-  …`): one with a control character or one of `: * ? " < > |`, one that ends in a dot or a space, and one beside another
-  that differs only in upper and lower case. The build's own FAT tools (mtools) cannot write a few more, `con` or `é`
-  among them: the build fails naming the file, and a host, where such a file works, takes it.
+  …`): one with a control character or one of `: * ? " < > |`, and one that ends in a dot or a space.
+- The build's own FAT tools (mtools) cannot write a few names that a host's stick can hold, so only the build refuses
+  them: two names in one directory that differ only in upper and lower case, and `con` or `é`, say, with which it fails
+  as it makes the stick, naming the file. Rename one here, or remove it (README section 7 says how on the machine).
 - A base file with more than one hard link may not be changed: unpacking the layer would write through the link.
 - A path may not change type when a directory is on either side (a directory becoming a file or a link, or the
   reverse): unpacking the layer cannot replace a directory.

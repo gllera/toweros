@@ -19,13 +19,14 @@
 #                         file> has Windows line endings: save it with LF", gen_build's rule on a host):
 #                         the parser, the modules (mod_resolve), the schema and each enabled module's options
 #                         (sc_validate, label system.conf), two [bridge]s (sections.sh's line), then layer-checks.sh's
-#                         layer_refusals, with layer-build's lines (the parser's, the validator's, mod_resolve's and
-#                         the sections' on stderr, the refusals' "check: FAIL layer: ..." on stdout); once they pass,
-#                         layer_notes' lines on stderr, the build's only copy of them. Before the notes, _c_modes: a
-#                         site file with an exec bit (rootfs/, a module's files/) that no perms line keeps so is
-#                         refused, naming the file and the line to add, on stderr: the stick's FAT keeps no modes, so
-#                         the layer lays it 0644 (R174; build box only, where the bit is still seen). SRCDIR also
-#                         holds the schema (rootfs/usr/share/toweros/). rc 0, or 1
+#                         layer_refusals and layer_names (SITEDIR's file names), with layer-build's lines (the
+#                         parser's, the validator's, mod_resolve's and the sections' on stderr, the two's "check: FAIL
+#                         layer: ..." on stdout); once they pass, layer_notes' lines on stderr, the build's only copy
+#                         of them. Before the notes, _c_modes: a site file with an exec bit (rootfs/, a module's
+#                         files/) that no perms line keeps so is refused, naming the file and the line to add, on
+#                         stderr: the stick's FAT keeps no modes, so the layer lays it 0644 (R174; build box only,
+#                         where the bit is still seen). SRCDIR also holds the schema (rootfs/usr/share/toweros/).
+#                         rc 0, or 1
 #   sha FILE              FILE's sha256, hex only
 #   ID_BRE, is_id S, sort_ids   a build id (toweros-YYYYMMDD.N) as a BRE; S is one; stdin's ids oldest first
 #   runlevels [FILE]      config/runlevels' "<runlevel> <service>" lines (the base's; a module's are its layer's)
@@ -167,6 +168,7 @@ site_validate() {
 		# two [bridge]s stop layer-build at its sections (render_sections), before any check: the same line here
 		host_iface "$_c_t/recs" > /dev/null || exit 1
 		layer_refusals "$_c_t/recs" || exit 1
+		layer_names "$1" || exit 1
 		_c_modes "$1" || exit 1
 		layer_notes "$_c_t/recs"
 	)

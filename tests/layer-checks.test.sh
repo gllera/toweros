@@ -516,9 +516,19 @@ for n in 'a:b' 'a*b' 'a?b' 'a"b' 'a<b' 'a>b' 'a|b' "$(printf 'a\001b')" "$(print
 	check "a file named $n" name_refused "$n" 'it has one of : * ? " < > | or a control character'
 done
 for n in x. x.. 'x ' ' ' ...; do check "a file named '$n'" name_refused "$n" 'it ends in a dot or a blank'; done
-mkbase; mksite; mkdir -p "$SITE/rootfs/etc/n/Foo" "$SITE/rootfs/etc/n/foo"
-check 'two names that differ in their case alone' \
-	refused_with "the stick's FAT cannot hold the name rootfs/etc/n/foo beside rootfs/etc/n/Foo: they differ in their case alone"
+# two names that differ in their case alone: mtools writes no such pair, so no stick is made of the site. A host's stick
+# may hold one (the kernel's vfat keeps both, but for two that fit 8.3), so a host's layer build takes it
+for n in 'Foo foo' '50-Lab.local.conf 50-lab.local.conf'; do
+	mkbase; mksite; mkdir -p "$SITE/rootfs/etc/n"
+	echo 1 > "$SITE/rootfs/etc/n/${n% *}"; echo 2 > "$SITE/rootfs/etc/n/${n#* }"
+	check "$n on the build box: refused, saying why" refused_with \
+		"rootfs/etc/n/${n#* } and rootfs/etc/n/${n% *} differ in their case alone: the build's FAT tools cannot write both to a stick: rename or remove one"
+	fx_manifest toweros-20261209.1
+	lb > "$T/o" 2> "$T/e"
+	check '... on a host: rc 0' [ $? -eq 0 ] || sed 's/^/    /' "$T/o" "$T/e"
+	check '... both in the layer' [ "$(grep -c ' etc/n/' "$OUTD/layer.manifest")" -eq 2 ]
+	rm -f "$TW_ETC/toweros-manifest"
+done
 mkbase; mksite; mkdir -p "$SITE/modules/m:x"; echo x > "$SITE/modules/m:x/notes"
 check 'anywhere in the site, a directory too' refused_with "the stick's FAT cannot hold the name modules/m:x: it has one of"
 mkbase; mksite; mkdir -p "$SITE/rootfs/etc/n/Foo" "$SITE/rootfs/etc/N2/foo"

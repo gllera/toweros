@@ -97,6 +97,13 @@ cp "$EXAMPLE/system.conf" "$W/csite/"
 printf 'a\r\n' > "$W/csite/rootfs/etc/motd"
 sv "$W/csite"
 check 'a CRLF payload in rootfs/: site_validate passes' eq "$(cat "$W/sv.rc")" 0
+# and a file name no stick can hold, before a build that could only fail on it: layer-checks.sh's layer_names
+echo x > "$W/csite/rootfs/etc/a:b"
+sv "$W/csite"
+check 'a file named a:b: rc 1, no NOTE' eq "$(cat "$W/sv.rc")$(cat "$W/sv.err")" 1
+check '...naming it' eq "$(cat "$W/sv.out")" \
+	"check: FAIL layer: the stick's FAT cannot hold the name rootfs/etc/a:b: it has one of : * ? \" < > | or a control character"
+rm "$W/csite/rootfs/etc/a:b"
 printf '0644 /etc/motd\r\n' > "$W/csite/perms"
 sv "$W/csite"
 check 'a CRLF perms: rc 1' eq "$(cat "$W/sv.rc")" 1
@@ -322,7 +329,9 @@ for l in '0 3 19 * * /usr/sbin/zpool scrub hdd' ' 0  3\t19 *  *\t /usr/sbin/zpoo
 	TW_FETCH_SKIP=1 layer_checks "$W/full.recs" "$W/neg" > "$W/neg.out"
 	check "(d) the scrub line written '$l'" eq "$?:$(cat "$W/neg.out")" '0:'
 done
-for l in '0 3 18 * * /usr/sbin/zpool scrub hdd' '#0 3 19 * * /usr/sbin/zpool scrub hdd' '0 3 19 * * /usr/sbin/zpool scrub hdd2' \
+# (crond's blanks are a space and a tab: a CR at the line's end is part of the pool's name to it)
+for l in '0 3 19 * * /usr/sbin/zpool scrub hdd\r' '0\t3\t19\t*\t*\t/usr/sbin/zpool scrub hdd\r' '0\v3 19 * * /usr/sbin/zpool scrub hdd' \
+	'0 3 18 * * /usr/sbin/zpool scrub hdd' '#0 3 19 * * /usr/sbin/zpool scrub hdd' '0 3 19 * * /usr/sbin/zpool scrub hdd2' \
 	'0 3 19 * * /usr/sbin/zpool scrub -s hdd' '10 3 19 * * /usr/sbin/zpool scrub hdd'; do
 	fresh_neg; { cat "$W/x"; printf "$l\\n"; } > "$W/neg/etc/crontabs/root"
 	check "(d) '$l' is not the scrub line" lcn 'etc/crontabs/root lacks the scrub line of pool hdd'
