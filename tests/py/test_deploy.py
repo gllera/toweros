@@ -447,6 +447,22 @@ class Deploy(unittest.TestCase):
         self.assertEqual(rc, 130)
         self.assertIn("tower-update %s goes on on root@192.0.2.10" % ID, err)
 
+    def test_an_interrupt_before_tower_update_says_nothing_installed(self):
+        real = deploy.ssh
+        (self.hroot / "usr/libexec/toweros/preflight").unlink()  # the bootstrap's session runs too
+        for step, start in (("the probe", "if ! awk "), ("the copy", "set -e; rm -rf "), ("the preflight", "[ ! -e ")):
+            def ssh(host, command, *a, start=start, **kw):
+                if command.startswith(start):
+                    raise KeyboardInterrupt
+                return real(host, command, *a, **kw)
+
+            with self.subTest(step), mock.patch.object(deploy, "ssh", ssh):
+                rc, out, err = self.run_deploy()
+                self.assertEqual(rc, 130)
+                self.assertEqual(err, "\ntw deploy: interrupted: nothing installed on root@192.0.2.10; rerun tw deploy "
+                                      "(it replaces a half-made copy)\n")
+                self.assertEqual(self.calls(), [])  # no tower-update
+
     # ---------------------------------------------------------------- --reboot and --resume (R196)
     def boot_states(self):
         """The boots a deploy of ID meets: the old one with its tower-reboot armed, ID's trial pending, ID blessed, and

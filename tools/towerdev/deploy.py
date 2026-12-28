@@ -56,10 +56,10 @@ Exit:    0 installed (without --reboot), or blessed and the hook's 0 (or no hook
          session that failed or dropped, is said so, as tower-update may have run to its end), tower-reboot's other
          codes, a boot id not read or either session timed out (60 s; installed; the reboot may come: --resume), and the
          wait's ends but blessed: fell back, not rebooted, the outcome unknown; or the hook's non-0, or its exception
-         (the traceback's last line said); 130 interrupted while tower-update ran, which goes on on the host, or in
-         step 6, said by how far it got (nothing armed, tower-reboot running, the reboot armed and going on; in the
-         hook, the base blessed). The form without --reboot exits as it did before R196, and reads neither knob of the
-         wait.
+         (the traceback's last line said); 130 interrupted before tower-update (nothing installed), while it ran (it
+         goes on on the host), or in step 6, said by how far it got (nothing armed, tower-reboot running, the reboot
+         armed and going on; in the hook, the base blessed). The form without --reboot exits as it did before R196, and
+         reads neither knob of the wait.
 Needs:   ssh and sha256sum here; awk, cmp, ls, sort, tr, rm, mkdir, tar, sha256sum, mv, mktemp, zstd, cpio and sh on
          the host (BusyBox has them, and a base has zstd); with --reboot or --resume cat, date, grep, sed, tower-health
          and tower-reboot (R195) there.
@@ -472,34 +472,40 @@ def main(argv, *, root=None):
     sums = (base / "SHA256SUMS").read_bytes()
     target = "%s/%s" % (dest, bid)
     tmp = target + ".tmp"
-    r = ssh(host, PROBE.format(dest=dest, t=target, names=" ".join(sorted(FILES))), sums, capture=True)
-    rc, state = r.returncode, r.stdout.decode(errors="replace").strip() if r.returncode == 0 else ""
-    if state not in ("notzfs", "same", "differ", "partial", "none"):
-        return refuse("could not ask %s about %s (ssh exit %d)" % (host, target, rc))
-    if state == "notzfs":
-        return refuse("%s on %s is not a mounted zfs dataset (is the hdd pool imported?): nothing copied"
-                      % (dest, host))
-    if state == "differ":
-        return refuse("%s on %s differs from this build: remove it there first, or deploy another id" % (target, host))
-    if state == "partial":
-        return refuse("%s on %s has this build's SHA256SUMS but is not this build's complete copy (an interrupted "
-                      "copy?): remove it there first" % (target, host))
-    if state == "same":
-        print("%s on %s is this build's complete copy: skipping the copy" % (target, host), flush=True)
-    else:
-        copy = ("set -e; rm -rf %s; mkdir %s; "
-                "if tar -xf - -C %s && (cd %s && sha256sum -c SHA256SUMS >/dev/null) && mv %s %s; "
-                "then :; else rm -rf %s; exit 1; fi" % (tmp, tmp, tmp, tmp, tmp, target, tmp))
-        r = ssh(host, copy, tar_stream(base))
-        if r.returncode != 0:
-            sys.stderr.write("tw deploy: the copy to %s failed (ssh exit %d); %s was not made\n"
-                             % (host, r.returncode, target))
-            return 1
-        print("copied %s to %s:%s" % (bid, host, target), flush=True)
+    try:
+        r = ssh(host, PROBE.format(dest=dest, t=target, names=" ".join(sorted(FILES))), sums, capture=True)
+        rc, state = r.returncode, r.stdout.decode(errors="replace").strip() if r.returncode == 0 else ""
+        if state not in ("notzfs", "same", "differ", "partial", "none"):
+            return refuse("could not ask %s about %s (ssh exit %d)" % (host, target, rc))
+        if state == "notzfs":
+            return refuse("%s on %s is not a mounted zfs dataset (is the hdd pool imported?): nothing copied"
+                          % (dest, host))
+        if state == "differ":
+            return refuse("%s on %s differs from this build: remove it there first, or deploy another id"
+                          % (target, host))
+        if state == "partial":
+            return refuse("%s on %s has this build's SHA256SUMS but is not this build's complete copy (an interrupted "
+                          "copy?): remove it there first" % (target, host))
+        if state == "same":
+            print("%s on %s is this build's complete copy: skipping the copy" % (target, host), flush=True)
+        else:
+            copy = ("set -e; rm -rf %s; mkdir %s; "
+                    "if tar -xf - -C %s && (cd %s && sha256sum -c SHA256SUMS >/dev/null) && mv %s %s; "
+                    "then :; else rm -rf %s; exit 1; fi" % (tmp, tmp, tmp, tmp, tmp, target, tmp))
+            r = ssh(host, copy, tar_stream(base))
+            if r.returncode != 0:
+                sys.stderr.write("tw deploy: the copy to %s failed (ssh exit %d); %s was not made\n"
+                                 % (host, r.returncode, target))
+                return 1
+            print("copied %s to %s:%s" % (bid, host, target), flush=True)
 
-    rc = preflight_bootstrap(host, bid, target, hroot)
-    if rc is not None:
-        return rc
+        rc = preflight_bootstrap(host, bid, target, hroot)
+        if rc is not None:
+            return rc
+    except KeyboardInterrupt:
+        sys.stderr.write("\ntw deploy: interrupted: nothing installed on %s; rerun tw deploy (it replaces a half-made "
+                         "copy)\n" % host)
+        return 130
     try:
         rc = ssh(host, "tower-update %s" % bid).returncode
     except KeyboardInterrupt:
