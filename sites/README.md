@@ -400,7 +400,10 @@ it in a crontab of your own, is [refused every night](../docs/operations.md#a-re
 
 **An encrypted disk's replica is encrypted, under the same key.** An unencrypted disk's cannot go under an encrypted
 dataset, an encrypted filesystem's replica included: its run fails, and `/var/log/messages` says so. Give it a DST that
-is not under one.
+is not under one or, on a pool that is itself encrypted, one in a dataset you made there with `encryption=off`.
+
+The day after you add a replica, check that `zfs list -t snapshot DST` shows a night: one that is refused from the start
+shows only in `/var/log/messages`.
 
 **A VM disk's replica is the disk alone.** The VM's definition, its nvram and its vTPM state (without which a Windows
 guest asks for its BitLocker recovery key) are in two datasets of the base, `nvme/sys/qemu` and `nvme/sys/libvirt`, and

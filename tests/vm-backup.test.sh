@@ -51,6 +51,7 @@ create) u=${n%/*}; [ -f "$Z/ds.$(enc "$u")" ] && [ ! -f "$Z/ds.$(enc "$n")" ] ||
 	[ "$(root "$u")" = - ] || case " $* " in *" -o encryption=off "*) ;; *) loaded "$u" || exit 1
 		root "$u" > "$Z/enc.$(enc "$n")" ;; esac
 	case " $* " in *" -o canmount=off "*) echo off > "$Z/cm.$(enc "$n")" ;; esac
+	case " $* " in *" -o readonly=on "*) : > "$Z/ro.$(enc "$n")" ;; esac
 	echo "$n" > "$Z/ds.$(enc "$n")" ;;
 send) rc=$(cat "$T/stub/send.rc" 2> /dev/null || echo 0); [ "$rc" = 0 ] || exit "$rc"; b=-
 	[ "$3" != -i ] || { b=${4#@}; grep -qxF "$b" "$Z/snaps.$(enc "${n%@*}")" || exit 1; }
@@ -106,6 +107,7 @@ in_clear() { # what holds data, not encrypted, under an encrypted dataset
 		done
 	done
 }
+is_clear() { [ -f "$T/zfs/ds.$(printf %s "$1" | tr / _)" ] && [ ! -f "$T/zfs/enc.$(printf %s "$1" | tr / _)" ]; }
 absent() { [ ! -f "$T/zfs/ds.$(printf %s "$1" | tr / _)" ]; }
 run() { rm -f "$T/stub/reads"; TW_BK_STAMP=${STAMP-20261016-013000} sh "$SUT" "$@" > "$T/out" 2> "$T/err"; rc=$?; }
 nights() { # nights STAMP…: a run at each stamp, all of them ok
@@ -244,19 +246,23 @@ enc='b b/enc b/dark/y b/sub'
 # shellcheck disable=SC2086 # words
 check 'the first night: the encrypted ones' eq "$(line 20261016-013000 $enc)" ''
 for d in $enc; do check "$d: encrypted" is_enc "hdd/backups/vms/$d"; done
-check 'a dataset missing between holds no data: it needs no key' called "zfs create -o canmount=off -o encryption=off $B/dark"
+check 'a dataset missing between holds no data: it needs no key' called "zfs create -o canmount=off -o encryption=off -o readonly=on $B/dark"
 check 'the others do not go' eq "$(line 20261016-013000 b/data b/deep/x b/dark/w b/sub/z)" 'b/data:1 b/deep/x:2 b/dark/w:2 b/sub/z:1 '
 # shellcheck disable=SC2086 # words
 check 'the second night' eq "$(line 20261017-013000 $enc b/data b/deep/x b/dark/w b/sub/z)" 'b/data:1 b/deep/x:2 b/dark/w:2 b/sub/z:1 '
 check 'none in the clear under an encrypted one' eq "$(in_clear)" ''
 not_made $B/vm1 1 $B
 check '... the record is as it was' res "fail $SRC $NEW full written=0 secs=[0-9]* recv rc 1 (send rc [0-9]*)\$"
-check '... the log too' logged "$SRC → $B/vm1 failed: recv rc 1 (send rc [0-9]*): $B/vm1 is .* (see "
+check '... the log too, and that the cause may be another' \
+	logged "$SRC → $B/vm1 failed: recv rc 1 (send rc [0-9]*): $B/vm1 is .* is not, unless the cause is another, .* (see "
 not_made $B/deep/vm1 2 $B
-check '... why' logged "refused: cannot create $B/deep: "
+check '... why' logged "refused: cannot create $B/deep: .* is not, unless the cause is another, "
 snapped=$(grep -c "^zfs snapshot" "$T/calls")
 not_made $B/dark/vm1 2 $B
+check '... for this reason and no other' not logged 'unless the cause is another'
 check '... the dataset above is not encrypted: refused before the snapshot' eq "$(grep -c "^zfs snapshot" "$T/calls")" "$snapped"
+rm "$T/zfs/ro.hdd_backups_vms_b" # zfs set readonly=off, on the replica above
+not_made $B/dark/vm1 2 $B
 check 'a night of it that is there goes on' eq "$(src $B/dark/vm1 volume
 	echo bk-20261015-013000 | tee "$T/zfs/snaps.$S" "$T/zfs/snaps.hdd_backups_vms_b_dark_vm1" > "$T/zfs/head.hdd_backups_vms_b_dark_vm1"
 	run $SRC $B/dark/vm1; echo "$rc")" 0
@@ -270,7 +276,25 @@ for is in '' 'snaps' 'snaps ro' 'snaps cm' 'ro cm' 'snaps ro cm'; do # a source 
 	check "($is)" true
 	not_made $A/vm1 1 $A
 	not_made $A/deep/vm1 2 $A
-	not_made $A/plain/vm1 2 $A
+	case $is in
+	*ro*) not_made $A/plain/vm1 2 $A ;; # read-only, as the parents this script makes
+	*)	: > "$TW_KMSG"
+		run $SRC $A/plain/vm1
+		check 'made unencrypted by hand: a replica goes there, as it is' eq "$rc:$(in_clear)" "0:$A/plain/vm1 under $A"
+		STAMP=20261017-013000 run $SRC $A/plain/deep/vm1
+		check '... with a dataset missing between' eq "$rc$(is_clear $A/plain/deep/vm1 && echo ' clear')" '0 clear'
+		echo 1 > "$T/stub/recv.rc"
+		STAMP=20261018-013000 run $SRC $A/plain/vm2
+		rm "$T/stub/recv.rc"
+		check '... a receive that fails there is not laid to the encryption' eq "$rc$(grep -c 'which is encrypted' "$TW_KMSG")" 10
+		src nvme/vms/vm3 filesystem
+		run nvme/vms/vm3 $A/plain/vm3
+		STAMP=20261019-013000 run $SRC $A/plain/vm3/disk0
+		check "... a filesystem's replica, then its disk's under it" eq "$rc$(is_clear $A/plain/vm3/disk0 && echo ' clear')" '0 clear'
+		STAMP=20261020-013000 run $SRC $A/plain/vm3/deep/disk0
+		check '... with a dataset missing between' eq "$rc$(is_clear $A/plain/vm3/deep/disk0 && echo ' clear')" '0 clear'
+		rm "$T"/zfs/*.hdd_backups_vms_own_plain_* "$T/zfs/snaps.$S" ;;
+	esac
 	[ "$is" = 'snaps ro cm' ] || { # as this script leaves a replica: else no dataset is made there in the clear
 		src nvme/vms/enc volume nvme/vms/enc
 		run nvme/vms/enc $A/deep/enc
@@ -278,7 +302,6 @@ for is in '' 'snaps' 'snaps ro' 'snaps cm' 'ro cm' 'snaps ro cm'; do # a source 
 	}
 	load $A
 	not_made $A/vm1 1 $A
-	not_made $A/plain/vm1 2 $A
 	: > "$T/stub/noembed"
 	run $SRC $A/vm1
 	check 'a stream that can take the key takes it' eq "$rc$(in_clear)" 0

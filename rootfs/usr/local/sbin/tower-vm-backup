@@ -10,8 +10,9 @@
 #      ciphertext, its key need not be loaded, and DST stays locked under the same key. Under a filesystem's replica
 #      (R213) a missing parent is made canmount=off: a dataset mounted there keeps the replica, once mounted by hand,
 #      from being unmounted. Under an encrypted one whose key is not loaded, the parent of an encrypted SRC's replica is
-#      also made encryption=off: it holds no data, and would need the key. The replica of an unencrypted SRC is never
-#      made in the clear under an encrypted dataset, whatever that is: it takes the key above it, or fails;
+#      also made encryption=off, and readonly=on: it holds no data, and would need the key. The replica of an
+#      unencrypted SRC is not made in the clear under an encrypted dataset: it takes the key above it, or fails. Only
+#      in a dataset that somebody made encryption=off there by hand (its readonly is off) does it lie as SRC does;
 #   3. prune: SRC keeps its newest TW_BK_KEEP_SRC bk- snapshots, DST its newest TW_BK_KEEP_DST. Snapshots not
 #      named bk-* are never touched, and the newest (the next run's base) is always kept.
 # Newest is by the pool's order (createtxg: SRC's as they were made, DST's as they were received), never by the stamp,
@@ -20,12 +21,12 @@
 # Refuses, exit 2, nothing written but one tw_log record (R164; usage logs none): usage; another run holds
 # $TW_RUN/toweros/vm-backup.lock; SRC is not a volume or a filesystem; DST's pool is not imported; no free stamp in
 # those 10 s; a missing parent of DST cannot be made; SRC is not encrypted and the first full stream would go into an
-# unencrypted dataset under an encrypted one; DST exists with no bk- snapshot in common with SRC (no base: `zfs rename`
-# DST aside and the next run sends a full stream). A DST that an earlier run made, as the parent of its own, is refused
-# so too: a filesystem's replica runs before the replicas under it (modules/vm-backup's render.sh orders them). Fails,
-# exit 1, when the snapshot, the stream or the receive fails: DST is as it was (a receive is atomic) and the new
-# snapshot is destroyed on SRC, unless DST did receive it (a send that failed after its whole stream): then both keep
-# it, the next run's base.
+# unencrypted dataset under an encrypted one, readonly=on as this script makes it; DST exists with no bk- snapshot in
+# common with SRC (no base: `zfs rename` DST aside and the next run sends a full stream). A DST that an earlier run
+# made, as the parent of its own, is refused so too: a filesystem's replica runs before the replicas under it
+# (modules/vm-backup's render.sh orders them). Fails, exit 1, when the snapshot, the stream or the receive fails: DST is
+# as it was (a receive is atomic) and the new snapshot is destroyed on SRC, unless DST did receive it (a send that
+# failed after its whole stream): then both keep it, the next run's base.
 # Result: one line `<epoch> ok|fail <src> <snap> full|incr:<base> written=<bytes> secs=<n>[ <detail>]` appended to
 # /var/log/toweros/vm-backup when /var/log is the nvme/sys/log dataset, else to /run/toweros/vm-backup; a fail's
 # detail is `snapshot`, `recv rc R (send rc S)` or `send rc S` (a receive that stops early kills the send with SIGPIPE,
@@ -94,24 +95,28 @@ else
 	while [ "$up" != "${up%/*}" ] && ! exists "$up"; do up=${up%/*}; done
 	[ "$(prop readonly "$up")" != on ] || opts='-o canmount=off' # a replica, or a dataset made under one
 	src_enc=$(prop encryption "$src") || refuse "cannot read the encryption of $src"
-	top= d=$up # top: the uppermost encrypted dataset above DST; up_enc: up's own encryption
+	# top: the uppermost encrypted dataset above DST; up_enc: up's own encryption; low: where the unencrypted ones between
+	# up and the nearest encrypted one begin, so the dataset that somebody, or this script, made encryption=off
+	top= low= d=$up
 	while :; do
 		enc=$(prop encryption "$d") || refuse "cannot read the encryption of $d"
 		[ "$d" != "$up" ] || up_enc=$enc
-		[ "$enc" = off ] || top=$d
+		if [ "$enc" != off ]; then top=$d; elif [ -z "$top" ]; then low=$d; fi
 		[ "$d" != "${d%/*}" ] || break
 		d=${d%/*}
 	done
 	if [ -n "$top" ]; then
 		cure="$dst is under $top, which is encrypted: give $src a DST that is not"
-		if [ "$src_enc" = off ]; then
-			[ "$up_enc" != off ] || refuse "$cure" # it would be received in the clear
-		elif [ "$up_enc" = off ]; then
+		if [ "$up_enc" = off ]; then
+			# SRC would lie there in the clear: only where somebody chose that by hand, not in a parent this script made
+			[ "$src_enc" != off ] || [ "$(prop readonly "$low")" = off ] || refuse "$cure"
 			cure=
-		elif [ "$(prop readonly "$up") $(prop canmount "$up") $(prop keystatus "$up")" = 'on noauto unavailable' ] &&
-			[ -n "$(bk_list "$up")" ]; then # a replica as this script leaves it, its key not loaded
-			opts="$opts -o encryption=off"
+		elif [ "$src_enc" != off ] && [ -n "$(bk_list "$up")" ] &&
+			[ "$(prop readonly "$up") $(prop canmount "$up") $(prop keystatus "$up")" = 'on noauto unavailable' ]; then
+			# a replica as this script leaves it, its key not loaded; readonly=on is the parent's own, whatever is above it
+			opts="$opts -o encryption=off -o readonly=on"
 		fi
+		cure=${cure:+"$cure, unless the cause is another, such as no room"}
 	fi
 	while [ "$up" != "${dst%/*}" ]; do
 		p=${dst#"$up/"}
