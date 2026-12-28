@@ -93,13 +93,14 @@ UPSTREAM_SUITE_ERE: dict[str, str] = {
     "backstop": r'^rootfs/usr/libexec/toweros/backstop$',
     "bless": r'^(rootfs/(etc/init\.d/toweros-bless|usr/libexec/toweros/bless)|' + _SITE_CONF + r'|rootfs/usr/lib/toweros/sysconf\.awk)$',
     # the preflight validates system.conf (R171); build.sh runs tools/tw build, and the suite the real tw fetch
-    "build-host": r'^(build/|build\.sh$|config/|modules/|sites/|tests/fixtures/sites/|rootfs/usr/lib/toweros/|rootfs/usr/share/toweros/system\.schema$|\.gitignore$|' + _BUILD_TOOLS_ERE + ')',
+    # (rootfs/etc/motd here and in config's row: a path of the suite's own tree, which the lint cannot tell from this one's)
+    "build-host": r'^(build/|build\.sh$|config/|modules/|sites/|tests/fixtures/sites/|rootfs/etc/motd$|rootfs/usr/lib/toweros/|rootfs/usr/share/toweros/system\.schema$|\.gitignore$|' + _BUILD_TOOLS_ERE + ')',
     # check-neg runs the tree's check.sh (--src: build/, config/) and mkstick.sh against a real out/<id>: the image
     # set (BUILD_TOOLS included); the runner adds that id (--salt) and its SHA256SUMS (--extra) to the key, R157
     # (the legacy's .gitattributes, which no tree has, is gone: a new image input moves B's id, so the salt)
     "check-neg": r'^(build/|build\.sh$|config/|modules/|sites/|rootfs/|\.gitignore$|' + _BUILD_TOOLS_ERE + ')',
     "compare-roots": r'^(tools/compare-roots\.sh|tools/tw$|tools/towerdev/|tests/fixtures/compare-roots/)',
-    "config": r'^rootfs/usr/(local/sbin/tower-config|lib/toweros/(gen|switch|switch-timer|layer|site)\.sh|lib/toweros/sysconf\.awk)$',
+    "config": r'^rootfs/(etc/motd|usr/(local/sbin/tower-config|lib/toweros/(gen|switch|switch-timer|layer|site)\.sh|lib/toweros/sysconf\.awk))$',
     "deadline": r'^rootfs/(etc/conf\.d/watchdog|etc/init\.d/watchdog|etc/inittab|usr/libexec/toweros/serial-getty|usr/local/sbin/toweros-deadline)$',
     # its fixture base holds the base policy's files (tests/harness.sh's fx_base_files copies them from rootfs/)
     "layer": r'^(rootfs/|modules/|sites/example/)',

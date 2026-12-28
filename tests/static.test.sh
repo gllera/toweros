@@ -583,6 +583,18 @@ check 'config/: no site file, no feature switch, no package list or pin of a mod
 	[ -z "$(cd "$C" && ls site.conf site-checks.sh features beszel.pin packages.* 2> /dev/null)" ]
 check 'config/perms names nothing under root/ (the base has none)' not grep -qE '^[0-7]+[[:space:]]+root(/|$)' "$C/perms"
 
+# ------------------------------------------------------------------------------------------- the login message
+t motd
+# the base's own, over alpine-baselayout's, which sends the reader to setup-alpine, a command the image lacks; a site's
+# rootfs/etc/motd replaces it, as any file of the base
+M=$R/etc/motd
+check 'rootfs/etc/motd names the two commands to start with, and the guide' \
+	sh -c 'for w in tower-init tower-config README; do grep -q "$w" "$1" || exit 1; done' _ "$M"
+grep -oE 'tower-[a-z]+' "$M" 2> /dev/null | LC_ALL=C sort -u > "$T/motd.cmds"
+check 'each tower-* command it names is one of the base' \
+	sh -c 'while read -r c; do ls "$1"/usr/local/*bin/"$c" > /dev/null 2>&1 || exit 1; done < "$2"; [ -s "$2" ]' _ "$R" "$T/motd.cmds"
+check 'its lines fit an 80-column console' not grep -qE '.{80}' "$M"
+
 # ------------------------------------------------------------------------------------------- the suites' checks
 t test-checks
 # `check DESC CMD... && MORE` asserts only CMD: the shell runs MORE after check returns, and its result is dropped

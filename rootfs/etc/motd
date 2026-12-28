@@ -1,0 +1,9 @@
+Welcome to towerOS. It runs from RAM: a change you make here by hand, outside
+the pools, is gone at the next boot.
+
+  tower-init           makes the pools of a new machine (section 5)
+  tower-config         changes the settings, so that they last (section 7)
+  tower-health once    says how this machine is doing
+
+The sections are the guide's: README.md, in the towerOS repository.
+
