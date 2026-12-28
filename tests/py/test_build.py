@@ -419,6 +419,53 @@ class SiteName(BuildCase):
         self.assertEqual(list((self.repo / "out").iterdir()), [], "no log is left of a build refused before its id")
 
 
+class CommittedTree(BuildCase):
+    """The build is of the committed tree: what it would leave out of the site, or a tree that is no git repository, is
+    refused before any tag, in a line that says so."""
+    def assertRefused(self, r: subprocess.CompletedProcess, *lines: str) -> None:
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.split("\n")[-len(lines) - 1:-1], list(lines), r.stdout)
+        self.assertEqual([c for c in self.calls() if c.startswith(("git tag", "docker"))], [])
+
+    def test_a_site_file_git_ignores(self):
+        put(self.tmp / "ignore", "*.key\n")
+        put(self.tmp / "home/.gitconfig", f"[core]\n\texcludesFile = {self.tmp}/ignore\n")
+        put(self.repo / "sites/alt/other.key", "another site's\n")  # not in this build
+        put(self.repo / "rootfs/x.key", "not the site's\n")
+        r = self.build_sh()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (self.fake / "calls").unlink()
+        put(self.repo / "sites/t/rootfs/etc/my.key", "k\n")
+        r = self.build_sh()
+        self.assertRefused(r, "!! sites/t/rootfs/etc/my.key",
+                           "build: ERROR: sites/t holds files git ignores or hides (the lines above), which the build "
+                           "of the committed tree would leave out: commit them (git add -f), or move them away")
+        self.real_git("add", "-f", "sites/t/rootfs/etc/my.key")
+        self.real_git("commit", "-qm", "the key")
+        r = self.build_sh()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_site_git_status_hides(self):
+        put(self.tmp / "home/.gitconfig", "[status]\n\tshowUntrackedFiles = no\n")
+        put(self.repo / "sites/new/system.conf", "[host]\nname = new\n")
+        r = self.build_sh()  # the site built is whole
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (self.fake / "calls").unlink()
+        r = self.build_sh("--site", "new")
+        self.assertRefused(r, "?? sites/new/system.conf",
+                           "build: ERROR: sites/new holds files git ignores or hides (the lines above), which the "
+                           "build of the committed tree would leave out: commit them (git add -f), or move them away")
+
+    def test_a_tree_without_git(self):
+        shutil.rmtree(self.repo / ".git")
+        r = self.build_sh()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        lines = r.stdout.split("\n")
+        self.assertEqual(len(lines), 3, r.stdout)  # the start line and the refusal, each with its newline
+        self.assertRegex(lines[1], r"^build: ERROR: git reads no repository here \(.+\): the build is of a commit, "
+                                   r"which a downloaded archive lacks: use git clone$")
+
+
 # every file Python opens while a case runs (the "open" audit event: open(), io.open, os.open)
 _OPENED: list[str] | None = None
 

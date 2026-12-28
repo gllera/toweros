@@ -5,8 +5,8 @@ the generic base: sites/NAME/ (R171, R174); every container gets it as TOWEROS_S
 CLI, the knobs, the containers, the tag rules, the log and the exit codes are its. --local (R170) is accepted and
 changes nothing: the build is local only (R175).
 Steps:
-  preflight (§2.1): clean tree, the site and its system.conf (validated as layer-build validates it, common.sh's
-    site_validate)
+  preflight (§2.1): clean tree, the site, none of its files ignored or hidden by git, and its system.conf (validated as
+    layer-build validates it, common.sh's site_validate)
   builder image (§2.3): built from build/ (no attestation), its packages held to build/builder.lock (lock_check:
     refused when one that writes the image drifted, unless TOWEROS_BUILDER_DRIFT=warn; nothing tagged or fetched)
   id allocation (§2.2): the next toweros-YYYYMMDD.N (UTC, from SOURCE_DATE_EPOCH), above every build tag of this
@@ -245,6 +245,11 @@ class Build:
             raise Fail(f"the build host is {arch}: the image stages run x86_64 apk install scripts and beszel-agent, "
                        "so they need an x86_64 Docker box")
 
+        r = self.git("rev-parse", "--git-dir", stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if r.returncode:
+            why = r.stderr.decode("utf-8", "surrogateescape").strip().split("\n")[0]
+            raise Fail(f"git reads no repository here ({why}): the build is of a commit, which a downloaded archive "
+                       "lacks: use git clone")
         if (self.git("diff", "--quiet").returncode or self.git("diff", "--cached", "--quiet").returncode
                 or output(["git", "status", "--porcelain"], cwd=self.root)[1]):
             sys.stderr.flush()
@@ -271,6 +276,16 @@ class Build:
             raise Fail(f"no sites/{site}/system.conf: --site names a directory of sites/")
         os.environ["TOWEROS_SITE"] = site
         log(f"build: site {site}")
+        # what the dirty-tree test does not see and git archive would leave out with no word: a site's file that an
+        # ignore rule (the user's own too) or status.showUntrackedFiles hides
+        rc, hidden = output(["git", "status", "--porcelain", "--untracked-files=all", "--ignored", "--",
+                             f"sites/{site}"], cwd=self.root)
+        if rc:
+            raise Fail(f"git status of sites/{site} failed")
+        if hidden:
+            log(hidden)
+            raise Fail(f"sites/{site} holds files git ignores or hides (the lines above), which the build of the "
+                       "committed tree would leave out: commit them (git add -f), or move them away")
         # its system.conf, judged here as layer-build (image.sh step 12) would judge it, with the same lines: a
         # refusal costs no id, no fetch and no base build
         if ash(self.common, "site_validate", str(sitedir), str(self.root), cwd=self.root).returncode:
