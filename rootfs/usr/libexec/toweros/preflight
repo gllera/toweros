@@ -42,9 +42,9 @@ for f in "$PF_BASE"/usr/share/toweros/preflight.d/*.sh; do
 	# in a session of its own, killed whole when the check ends, as a child left behind would hold the pipe its lines
 	# are read from (one under coreutils' timeout is in another group, and ends at that limit). A terminal's Ctrl-C does
 	# not reach that session, and this shell acts on one only once $( ) has ended: so the trap, which kills the session
-	# at once (its pid too: a signal may come before setsid has made the group)
+	# at once (its pid first: a signal may come before setsid has made the group)
 	out=$(
-		trap 'kill -KILL "-$!" "$!" 2> /dev/null; exit 1' HUP INT QUIT TERM
+		trap 'kill -KILL "$!" "-$!" 2> /dev/null; exit 1' HUP INT QUIT TERM
 		setsid timeout -s KILL "$lim" sh "$f" < /dev/null &
 		wait "$!"
 		crc=$?
