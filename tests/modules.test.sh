@@ -1319,6 +1319,18 @@ check 'syslog gets no runlevel link from the module' not test -e "$UR/etc/runlev
 check "crontab: today's tower-vm-backup line, byte for byte (a path with a space single-quoted)" eq "$(grep 'tower-vm-backup' "$UR/etc/crontabs/root" | grep -v '^#')" "$CRON_WANT"
 check 'crontab: the file keeps its mode' eq "$(mode "$UR/etc/crontabs/root")" '600 0:0'
 check 'crontab: the stick check line is still there' grep -qF 'tower-stick-check' "$UR/etc/crontabs/root"
+# a filesystem's replica before the replicas under it, whatever the order given: one of those makes the dataset above its
+# own, plain, and the filesystem's stream is then refused there; the rest keep their order
+# vborder REPLICA…: the DSTs of the line render.sh writes for them, in its order
+vborder() { (
+	rm -rf "$W/vbo"; mkdir -p "$W/vbo/etc/crontabs"
+	LAYER=$W/vbo OPT_replica=$(printf '%s\n' "$@") sh "$UM/vm-backup/render.sh" || exit
+	sed -n 's/^30\t1\t\*\t\*\t\*\t//p' "$W/vbo/etc/crontabs/root" | tr ';' '\n' | sed "s/^.*tower-vm-backup [^ ]* //" | tr '\n' ' '
+); }
+check 'crontab: a DST after the DSTs above it' eq \
+	"$(vborder 'p/z -> h/z' 'p/b/x/y -> h/b/x/y' 'p/a -> h/a' 'p/b/x -> h/b/x' 'p/b -> h/b' 'p/b/w -> h/b/w')" 'h/z h/b h/b/x h/b/x/y h/a h/b/w '
+check 'crontab: given that way already: as given' eq "$(vborder 'p/b -> h/b' 'p/b/x -> h/b/x' 'p/a -> h/a')" 'h/b h/b/x h/a '
+check 'crontab: a name that only begins like another is not above it' eq "$(vborder 'p/bb -> h/bb' 'p/b.x/y -> h/b.x/y' 'p/b -> h/b')" 'h/bb h/b.x/y h/b '
 # vm_backups_paired FILE: every tower-vm-backup call copies nvme/vms/<vm>/disk0 to hdd/backups/vms/<vm>/disk0, the
 # same <vm> (quotes dropped: a name may hold a space); a BRE, for its back-reference
 vm_backups_paired() {

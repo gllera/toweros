@@ -389,12 +389,14 @@ to = 192.0.2.30:514
 ### vm-backup
 
 Nightly replicas of virtual machine disks. At 01:30 every day, one cron line runs `tower-vm-backup SRC DST` for
-each replica, one after another. SRC is a ZFS volume (a zvol, as a VM disk is: `nvme/vms/<vm>/disk0`) or, for a VM whose
-disk is an image file, the filesystem that holds the file (`nvme/vms/<vm>`; a dataset under it is not included). A
-filesystem's replica never mounts by itself: mount it by hand to take a file from it. DST is a dataset on a pool that is
-imported, such as one under `hdd/`; it is made on the first run, and its parents with it, and it is not to be used for
-anything else. To run the replicas at another hour, put their commands in a `rootfs/etc/crontabs/root` of your own; the
-build refuses one that lacks any of them.
+each replica, one after another, in the order you list them, but a DST after any DST above it. SRC is a ZFS volume (a
+zvol, as a VM disk is: `nvme/vms/<vm>/disk0`) or, for a VM whose disk is an image file, the filesystem that holds the
+file (`nvme/vms/<vm>`; a dataset under it is not included). A filesystem's replica never mounts by itself: mount it by
+hand to take a file from it. DST is a dataset on a pool that is imported, such as one under `hdd/`; it is made on the
+first run, and its parents with it, and it is not to be used for anything else. To run the replicas at another hour, put
+their commands in a `rootfs/etc/crontabs/root` of your own; the build refuses one that lacks any of them. There too, put
+`hdd/backups/vms/guest-b` before `hdd/backups/vms/guest-b/data`: the other way round, the one above is [refused every
+night](../docs/operations.md#a-replica-with-others-under-it).
 
 **A VM disk's replica is the disk alone.** The VM's definition, its nvram and its vTPM state (without which a Windows
 guest asks for its BitLocker recovery key) are in two datasets of the base, `nvme/sys/qemu` and `nvme/sys/libvirt`, and

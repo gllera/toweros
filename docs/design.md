@@ -867,13 +867,13 @@ writes the stick: it cold-verifies each version and generation dir (`*.tmp` skip
 `toweros-bootx64.sha256`, the exact loader.conf, each entry against `entry_conf` and its generation's options, and finds
 each twin (§3.1, R178) and each name it cannot look up or read (`unread`, R202; a file of a single cluster reads whole,
 unseen), these two said with the way out on stderr and in the kernel log. Its result line and fault tokens: the report
-spec. **`tower-vm-backup SRC DST`** (nightly, the `vm-backup` module's one cron line, the replicas one after another;
-its `checks.sh` refuses a crontab, a site's own, that does not run each; its run lock refuses a second run): a
-`bk-<UTC>` snapshot sent raw (`zfs send -w`) into a read-only replica (`volmode=none`; a filesystem's,
-`canmount=noauto`, R199); 3 snapshots kept on SRC, 30 on DST, in the pool's order (`createtxg`), no stamp given twice
-(R203); a refusal is exit 2 with no result line, a failed stream exit 1, its snapshot destroyed unless the replica
-received it (the next run's base). tower-health reads only the result files (their newest line: the report spec, R203).
-**A monitor's rules** (one monitor's, outside this repo; the goldens' verdicts) FAIL on: `tower_boot` (entries
+spec. **`tower-vm-backup SRC DST`** (nightly, the `vm-backup` module's one cron line, the replicas one after another, a
+DST after those above it, R213; its `checks.sh` refuses a crontab, a site's own, that does not run each; its run lock
+refuses a second run): a `bk-<UTC>` snapshot sent raw (`zfs send -w`) into a read-only replica (`volmode=none`; a
+filesystem's, `canmount=noauto`, R199); 3 snapshots kept on SRC, 30 on DST, in the pool's order (`createtxg`), no stamp
+given twice (R203); a refusal is exit 2 with no result line, a failed stream exit 1, its snapshot destroyed unless the
+replica received it (the next run's base). tower-health reads only the result files (their newest line: the report spec,
+R203). **A monitor's rules** (one monitor's, outside this repo; the goldens' verdicts) FAIL on: `tower_boot` (entries
 `error`/`none`, a `+0`, a trial pending after 900 s, running other than the newest blessed, a `+L` below the running
 id); `tower_loader_pins` (bless's pin too, §3.6); `tower_cmdline`; `tower_image_age` (inputs > 45 days old,
 `TOWEROS_INPUTS_DATE`: a rebuild from old inputs does not reset it); `tower_unclean`; `tower_pstore`; `tower_early`;
