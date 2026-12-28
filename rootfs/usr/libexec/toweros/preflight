@@ -12,11 +12,13 @@
 # and "WARN <check>: <text>" (said, never refused) on stdout; blank lines are nothing. Each is printed here after
 # "preflight: ", in the checks' order. A check that exits non-zero with no FAIL line is one: "FAIL <check>: the check
 # failed (rc N)"; a line of any other form is one too: "FAIL <check>: an unexpected line: <line>". <check> is the
-# file's name without .sh; a file without .sh is no check. A check's stdin is /dev/null, its stderr this one's.
+# file's name without .sh; a file without .sh is no check. A check's stdin is /dev/null, its stderr this one's. One that
+# has not ended in PF_CHECK_SECS (300) is stopped with all it started, and is a FAIL: "FAIL <check>: the check did not
+# end in 300 s: stopped", after what it had said.
 # Exit: 0 no FAIL line (WARN lines may be printed); 2 a FAIL line, or the usage (on stderr, nothing run).
 # A check's environment: LC_ALL=C; PF_BASE, DIR without its trailing / (empty for /), whose files a check may read (its
 # etc/toweros-manifest, say); PF_ROOT (empty), the test hook: the prefix of every host path a check reads
-# (tests/preflight.test.sh points it at a fixture tree).
+# (tests/preflight.test.sh points it at a fixture tree). PF_CHECK_SECS is a test hook too.
 LC_ALL=C
 export LC_ALL
 
@@ -29,14 +31,25 @@ esac
 [ -d "$root" ] || { echo "preflight: --root $root is not a directory" >&2; exit 2; }
 PF_BASE=${root%/}
 PF_ROOT=${PF_ROOT:-}
+lim=${PF_CHECK_SECS:-300}
 export PF_BASE PF_ROOT
+
+# what runs a check ($1 its file, $2 its name, $3 the limit), in a session of its own: at the limit timeout's TERM ends
+# the whole of it, as a child left behind would hold the pipe its lines are read from (what a check runs under a timeout
+# of its own is in another group with coreutils, and ends at that one's)
+# shellcheck disable=SC2016 # expanded by the sh it is given to
+run='c=$2 s=$3
+stop() { echo "FAIL $c: the check did not end in $s s: stopped"; kill -KILL 0; }
+trap stop TERM
+sh "$1" < /dev/null &
+wait "$!"'
 
 rc=0
 for f in "$PF_BASE"/usr/share/toweros/preflight.d/*.sh; do
 	[ -f "$f" ] || continue
 	c=${f##*/}
 	c=${c%.sh}
-	out=$(sh "$f" < /dev/null)
+	out=$(setsid timeout "$lim" sh -c "$run" - "$f" "$c" "$lim")
 	crc=$?
 	said=$(printf '%s\n' "$out" | while IFS= read -r l; do
 		case $l in

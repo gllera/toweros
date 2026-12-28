@@ -24,9 +24,10 @@ R187L="g1: its definition turns relabelling off (a dac or model-less <seclabel> 
 # world: a host whose guests already run as qemu: every path g1 and g2 name, and each dir above them, 0755, this
 # user's (qemu is uid 36 and gid 34, no fixture's owner: PF_QEMU_UID and PF_QEMU_GID unset); the running root's manifest
 # and the base's, with one ovmf; the base's root holding this tree's checks; qemu-img a stub that says each image has
-# no backing file
+# no backing file; setsid the real one
 world() {
-	unset PF_QEMU_UID PF_QEMU_GID PF_PROBE_SECS
+	unset PF_QEMU_UID PF_QEMU_GID PF_PROBE_SECS PF_CHECK_SECS
+	stub setsid "exec $(PATH=$REALPATH command -v setsid) \"\$@\"" # PATH kept: what it runs finds the stubs
 	umask 022
 	mkdir -p "$H/etc/libvirt/qemu/nvram" "$H/mnt/nvme/vms/g1" "$H/mnt/hdd/iso" "$H/mnt/hdd/share" \
 		"$H/var/log/libvirt/qemu" "$H/var/lib/libvirt/swtpm/$U1/tpm2" "$H/dev/zvol/nvme/vms/g2" "$B/etc" \
@@ -431,6 +432,22 @@ printf 'echo "FAIL R999: x"\n' > "$D/R999.sh"
 pf
 check 'rc 2' eq "$rc" 2
 check 'said' eq "$(out)" 'preflight: FAIL R999: x'
+
+t pf-check-that-hangs
+# a check that does not end is stopped with all it started (a child would hold the runner's pipe), and is a FAIL; what
+# it said before is said, and the checks after it run
+world
+mkfifo "$H/fifo"
+printf 'echo "WARN R999: before"\ncat "$PF_ROOT/fifo" &\necho $! > "$PF_ROOT/pid"\ncat "$PF_ROOT/fifo"\n' > "$D/R999.sh"
+printf 'echo "WARN z: after"\n' > "$D/z.sh"
+PF_CHECK_SECS=1
+export PF_CHECK_SECS
+pf
+check 'rc 2' eq "$rc" 2
+check 'said, in place' eq "$(out)" "$(printf '%s\n' 'preflight: WARN R999: before' \
+	'preflight: FAIL R999: the check did not end in 1 s: stopped' 'preflight: WARN z: after')"
+check 'what it started is gone' gone "$(cat "$H/pid")"
+rm "$H/fifo"
 
 t pf-unexpected-line
 # a check prints FAIL and WARN lines alone: any other line is a FAIL of that check (a blank line is nothing)
