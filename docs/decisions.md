@@ -334,11 +334,11 @@ hard until its tries ran out: the way out keeps its bad name, so the reboot afte
 fallback keeps a monitor's loader pin check failing until the repair and the next install, or the trial's pass; a mark
 that cannot be written leaves the gen and stick-check lines keeping the counter-less twin, which bless's own lines say
 to empty. That double fault can only meet a counted trial (an unrenamed one has one entry file, whose rename no twin
-refuses). It brings back the behaviour of before: the fallback once, then the trial again at the next plain reboot,
-judged and counted down by sd-boot; should sd-boot's rename fail then, early sees two entry files and marks no trial,
-and the trial runs on unjudged until the stick is repaired. Installs are refused on the twin meanwhile, and after the
-repair the name left, unless it is a `+0` one, is judged at its next boot (counted down by bless when sd-boot cannot,
-§3.6). A pin no line explains would instead freeze installs for good.
+refuses; changed by R210). It brings back the behaviour of before: the fallback once, then the trial again at the next
+plain reboot, judged and counted down by sd-boot; should sd-boot's rename fail then, early sees two entry files and
+marks no trial, and the trial runs on unjudged until the stick is repaired (changed by R210). Installs are refused on
+the twin meanwhile, and after the repair the name left, unless it is a `+0` one, is judged at its next boot (counted
+down by bless when sd-boot cannot, §3.6). A pin no line explains would instead freeze installs for good.
 
 ## R179: prep-xml refuses a console that listens beyond loopback
 
@@ -523,13 +523,14 @@ was host root, with every pool in reach.
      while [ -n "$d" ]; do ls -ldL "$d" | grep -q '^d.\{8\}[xt]' || ls -ldL "$d"; d=${d%/*}; done; done | sort -u
    ```
 
-   It does not look under a qcow2 image: `qemu-img info -U -f qcow2 FILE` names its backing file, whose directories need
-   the same; ask that file in turn only where `backing file format:` says qcow2. Never run it without `-f`, nor on a raw
-   image, whose content is the guest's: root's qemu-img would follow any path or network address a guest wrote there.
+   It does not look under a qcow2 image: `qemu-img info -U -f qcow2 FILE` names its backing file, whose directories
+   need the same; ask that file in turn only where `backing file format:` says qcow2. Never run it without `-f`, nor on
+   a raw image, whose content is the guest's: root's qemu-img would follow any path or network address a guest wrote
+   there.
 
-   A guest that a directory blocks does not start (QEMU or swtpm cannot open its path) until it is fixed, and an autostart
-   guest that does not start fails the trial: bless holds every autostart guest running (its L8), so the new base
-   falls back at bless's 600 s deadline. Fix the directories on the fallback, then install that base again with
+   A guest that a directory blocks does not start (QEMU or swtpm cannot open its path) until it is fixed, and an
+   autostart guest that does not start fails the trial: bless holds every autostart guest running (its L8), so the new
+   base falls back at bless's 600 s deadline. Fix the directories on the fallback, then install that base again with
    `tower-config boot --base <id>` (tower-update refuses an id already on the stick).
 3. **swtpm's local CA**, `/var/lib/swtpm-localca` on the RAM root, is qemu's (0750): `swtpm_setup` makes a new
    vTPM's certificates with `swtpm_localca`, which refuses a directory it cannot write.
@@ -750,8 +751,9 @@ operator can skip, and one was: R187's base booted a trial whose guests could no
    must leave before it takes this base, the line saying how, and `WARN <check>: …`, what the operator should know while
    the install goes on. It judges the host's state, never its history: a host fixed by hand passes, and a check run
    twice says the same. A check that exits non-zero with no FAIL line, or prints another line, is a FAIL: a broken check
-   refuses rather than passes. A path a check cannot see, on a dataset not unlocked say, is a WARN, never a FAIL: one
-   locked dataset must not refuse every update.
+   refuses rather than passes. One that has not ended in 300 s is stopped and is a FAIL too, and what a check leaves
+   running is stopped when it ends. A path a check cannot see, on a dataset not unlocked say, is a WARN, never a FAIL:
+   one locked dataset must not refuse every update.
 3. **Where it runs.** `gen_build` runs the new base's own, unpacked as its layer-build is, on the host, when the base it
    builds is not the running one (lib.sh's `gen_base` of the booted id): always for tower-update, and for `tower-config
    boot --base` and `edit --base` on another base, `edit`'s check build included: what they build becomes a trial on
@@ -776,17 +778,20 @@ operator can skip, and one was: R187's base booted a trial whose guests could no
    or by a group of its other than kvm, is refused, and the line says how to pass. It does not check what libvirt does
    not label, which R187 item 2 also asks to be qemu's to use: a 9p share's own dir, which qemu must search, read and,
    for a share the guest writes, write (only the dirs above it are judged); a PCI `<rom file=…>`; a `<qemu:commandline>`
-   argument. Those stay the operator's to check. `ovmf.sh` warns when the new base's `ovmf` package is another version
+   argument. Those stay the operator's to check. A backing chain is read a layer at a time, each image only as the
+   format its definition, or the header above it, names, and never a raw one: a raw image is its guest's to write, and
+   until 2026-12-28 a header a guest put there could name a directory the check then told the operator to open, a FIFO
+   that hung it, or an address root connected to. `ovmf.sh` warns when the new base's `ovmf` package is another version
    than the running one's: a guest with a TPM may then ask for its BitLocker recovery key.
 7. **A host-state note ships a check.** An `UPGRADING.md` note that asks the operator to check or change the host before
    an update comes with a check in `preflight.d/` from now on (`CONTRIBUTING.md`); the note stays, for a host that
    updates otherwise.
 
-Cost: an install on another base reads every guest's definition and runs `qemu-img info` on each disk image before it
-builds. A check that fails a host wrongly blocks every update until the base is fixed or the host made to suit it, and
-one that passes wrongly is no worse than the note alone was. A check runs with the running base's tools, so one that
-needs a newer tool waits, as layer-build does (R174 item 2). The first base that carries R194 is checked through `tw
-deploy` alone.
+Cost: an install on another base reads every guest's definition and runs `qemu-img info` on each qcow2 disk image and
+the files under it before it builds. A check that fails a host wrongly blocks every update until the base is fixed or
+the host made to suit it, and one that passes wrongly is no worse than the note alone was. A check runs with the running
+base's tools, so one that needs a newer tool waits, as layer-build does (R174 item 2). The first base that carries R194
+is checked through `tw deploy` alone.
 
 ## R195: `tower-reboot` stops the guests that do not autostart, then reboots
 
@@ -1076,3 +1081,144 @@ had the network back; ten minutes later the host rebooted by itself into the wro
 
 Cost: the first correction that takes a reboot, the network's among them, waits for the pools. Passthrough `ids` that
 also match the host's nvme disks cannot be corrected on the host: they take a new stick (`docs/operations.md`).
+
+## R209: one pool can be made alone, and another pool is imported when its section says so
+
+2026-12-28. tower-init refused while any pool of the two existed, so a dead `nvme` could not be made again beside the
+`hdd` that held its replicas, and a host set up without `hdd` could not add it. It made pools on disks without a
+`/dev/disk/by-id` link, which no later boot found. And a `[pool NAME]` besides the two was accepted, scrubbed by cron
+and never imported, with no word of it.
+
+1. **tower-init looks at the pools it is asked for alone.** `--nvme` goes whatever `hdd` is, `--hdd` once `nvme` is
+   imported. A pool that exists is still never made again, and one not asked for is never written to.
+2. **A disk the boot could not find is refused**: one without a by-id link, as a VM's disk without a serial.
+3. **After a failure it prints what undoes that run**, of the pool it was making alone. Of a pool found cut short it
+   names `zpool destroy` only when nothing but its own empty datasets is on it.
+4. **`import = yes` in a `[pool NAME]` has every boot import that pool**, after `hdd`, by id, one command each. Without
+   the key nothing is imported and the build says so: the disk may be a guest's, and an update must not make the host a
+   second writer. `import = no` silences it. The key is refused on `nvme` and `hdd`. The names go in
+   `/etc/toweros/import-pools`; `/etc/toweros/pools` keeps its format.
+5. **An import is never forced.** A pool that a system with a hostid used last and did not export stays out until the
+   operator imports it once by hand.
+6. **A dataset that would mount over the running system is skipped** and logged: `/`, `/mnt`, a system directory, a path
+   in nvme or hdd. So the base's own steps mount the datasets of `nvme` and `hdd` alone (`zfs mount -R`), not every
+   imported pool's.
+7. **samba and nfs start after these imports**, and still need `hdd` alone. samba waits 120 s at most. nfs, whose start
+   runs a zfs command, is started once zfs answers: started behind an import that hangs it would only stay starting, and
+   hold up a shutdown until the watchdog's reset.
+
+Cost: nothing stops an owner from writing `yes` for a pool whose disk a guest gets, and both then write to it. A disk
+that hangs, and does not fail, blocks the host's zpool and zfs commands while the import lasts: nfs waits for the disk,
+and bless's pool check does too, which can cost a trial. `zfs mount -a` by hand still mounts a skipped dataset.
+
+## R210: a trial that passed is not rebooted for its stick, and L7 asks for sshd itself
+
+2026-12-28. Four ways in which bless and early judged a boot wrongly. A trial that had passed was rebooted when the
+stick refused bless's write, onto the stick that had just failed; with its writes failing, sd-boot started nothing, over
+and over. A write whose sync failed was reported as a bless. L7 wanted a listener on port 22, whoever's. A trial with
+two counted names was never judged.
+
+1. **A stick that refuses the bless of a trial that passed reboots nothing.** The remount rw, the rename or its sync
+   fails: bless puts the stick back read-only, writes bless-done, says "not blessed" with the reason and the way out,
+   records the verdict `stick-refused`, and starts `tower-stick-check`, as it does for a twin (R178 item 3). The host
+   runs on unblessed: replace the stick before the next reboot. When no write was tried (the entry gone, as from an
+   unplugged stick, or the check for twins cut short) the end is the same, with the verdict `not-renamed`, and the line
+   does not ask for a new stick. tower-health's `boot_trial` stays `pending`, or `?` when the stick is gone. Of an
+   unrenamed trial it says `none`, or `done` when sd-boot's rename was lost, and `boot_entries` tells: the running id
+   has no blessed entry.
+2. **The backstop is disarmed before that write,** once the trial has passed and bless holds the stick lock: a stick may
+   take minutes to fail one. bless says so first, as a write that hangs lets it say nothing more.
+3. **L7 is sshd's own listener** on the host's address, at any port. Another service on sshd's port does not pass for
+   it. netstat gives the PID and `/proc/PID/comm` the name (`sshd`, `sshd.pam`, `sshd.krb5`): netstat's own name comes
+   from the process title, where any path among sshd's arguments takes its place.
+4. **Two counted names of one id are a trial.** A power cut inside sd-boot's countdown rename leaves both, and sd-boot
+   can then rename neither. early takes the one sd-boot booted and treats it as an unrenamed trial (R201): judged, and
+   given up after three boots in a row without a verdict.
+5. **A boot that passed ends early's count** (R201), also when a twin or the stick kept it from being blessed.
+
+Cost: an update on a failing stick stays unblessed until the stick is replaced, and the generation before may come back
+at a later boot. A write that hangs for good leaves the host up, with the line of item 2 the last one of bless. Hung in
+the remount, `boot_trial` says `pending`; hung in the sync it says `done`, as the rename is in memory already, so a
+monitor and `tw deploy --reboot` read the trial as blessed, for minutes too on a stick that is slow to fail.
+`tower-reboot` refuses meanwhile, and a plain `reboot` works. With two ports in `sshd_config`, one that sshd could not
+bind goes unnoticed. An ssh server whose program has another name fails L7, where any listener on port 22 passed. Items
+4 and 5 replace two sentences of R178's Cost: an unrenamed trial can have two entry files, and its rename then meets a
+twin; and with two entry files early now marks the trial, so it no longer runs on unjudged.
+
+## R211: a layer whose smartd.conf smartd cannot read is refused
+
+2026-12-28. One word that smartd does not know in one `device` line is a fatal error of the whole file, and `-q never`,
+which keeps smartd up when a disk is absent, kept it up then too: the service showed started, no disk was watched, and
+only the log said so.
+
+1. **The smartd module's checks have the root's own smartd read the file,** on the build box and on the host, and refuse
+   the layer, naming the line and smartd's reason. No disk is opened: smartd is stopped at a last line it cannot read,
+   before it goes on to the disks.
+2. **A list that names no disk, and DEVICESCAN wherever smartd would see it,** are refused too.
+3. **A smartd that does not show where it stops reading** gives a NOTE, and the file is not judged: a reworded message
+   of a later smartd must not refuse every site.
+
+Cost: a site that built before may be refused, one whose disks were not being watched. An absent disk or an unknown `-d`
+type is still only logged.
+
+## R212: a layer build counts what the ZFS cache gives back
+
+2026-12-28. `tower-config` and `tower-update` build in RAM and wanted 1 GiB of `MemAvailable`, which leaves out the ZFS
+cache. The cache fills what the guests leave, so a small host refused every change and update once it had run for a
+while.
+
+1. **What the cache can give back counts:** its size over its own floor, and never more than it can evict at that
+   moment.
+2. **128 MiB must be available before that.** The cache gives back only once memory is short, and an OOM kill meanwhile
+   would take a guest. A build takes 562 MiB, some 630 beside a busy guest. In a VM of 3 GB with guests and a full
+   cache, more than thirty builds began with 57 to 740 MiB available and none caused a kill. Real hosts of 8, 16 and 64
+   GB were not measured.
+3. **The refusal says which is missing,** and for the cache the command that lowers it: `[zfs] arc-max` takes a build
+   itself. The command ends with a `zpool sync`, as ZFS shrinks the cache only when a pool is next used.
+
+Cost: a small host whose cache leaves less than 128 MiB is still refused until the cache is lowered. If the cache of
+some host answers more slowly than the one measured, a build there could cost a guest.
+
+## R213: a replica runs after the one above it, and none is made in the clear under an encrypted one
+
+2026-12-28. With a VM's disk listed before the filesystem above it, `tower-vm-backup` made that filesystem's target as a
+plain dataset to put the disk's replica in, and the filesystem's own replica was then refused every night, with only a
+log line to say so.
+
+1. **The module orders its line:** as the site lists them, but a DST after any DST above it. A site's own crontab is not
+   reordered or refused.
+2. **Under a filesystem's replica** a missing parent is made `canmount=off`: mounted, it kept the replica from being
+   unmounted.
+3. **No replica of an unencrypted disk is made in the clear under an encrypted dataset.** It takes the key above it, or
+   fails, as before; in the empty parent that the tool itself makes there for an encrypted disk's replica
+   (`encryption=off`, `readonly=on`) it is refused. A rule that allowed it would have to know what was encrypted there
+   before, and nothing on the host tells. The exception is a dataset that somebody made there by hand with
+   `encryption=off` and that is not read-only, as on a pool whose root is encrypted: that is their choice, and a replica
+   goes there as before. A replica that is there already goes on.
+4. **The log names the way out** of a target that takes nothing: the plain dataset above, a disk rolled back past its
+   replica, an encrypted dataset above. The tool never forces, renames or destroys a target. The result line is
+   unchanged.
+5. **The build refuses a crontab with Windows line endings** when the module is on: cron hands the carriage return to
+   the last command of the line, and with one on `SHELL=` runs nothing.
+
+Cost: an unencrypted disk cannot be replicated under an encrypted filesystem's replica, nor in a read-only
+`encryption=off` dataset under an encrypted one. It needs a DST elsewhere.
+
+## R214: the site checks refuse what a stick or a host could only fail on
+
+2026-12-28. Some site lines passed every check and failed later, with a message that named nothing, or with none.
+
+1. **`[zfs] arc-max` and `arc-min` are numbers of bytes with no 0 before them,** at most 2^64 - 1. The zfs module does
+   not load with `08589934592`, so the host boots with no pool, and reads `010` as octal, 8.
+2. **A vm-backup `replica` that fails every night is refused:** a second SRC to one DST, and a SRC that is its own DST.
+   A SRC with two DSTs, a DST under its SRC and a line given twice work, so they get a `layer: NOTE` instead.
+3. **A file name the stick's FAT cannot hold is refused by name,** on the build box and on a host. What the build's FAT
+   tools alone cannot write is refused by the build only, as a host's stick may hold it: two names that differ in their
+   case alone by the preflight, `con` or `é` by `mkstick.sh`.
+4. **A NOTE names each site file under a state dataset's mountpoint:** the dataset hides it from the first boot on. A
+   layer built on a host says the NOTEs that only the build box said.
+5. **A scrub line is found whatever its blanks,** and refused with a carriage return at its end: cron would scrub a pool
+   of another name.
+
+Cost: a dataset whose name ends in a blank can no longer be a replica's SRC, and a site whose arc size had a 0 before
+it, and booted with a wrong one, must correct it.

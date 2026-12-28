@@ -45,18 +45,28 @@ A machine still on an old stick also runs an image without tower-config: make it
 ## Guests that ran as root (R187)
 
 QEMU and swtpm run as `qemu:kvm` (uid 36, gid 34), never as root. Before a host whose guests ran as root takes a base
-with this change, every directory above a guest's disk image (and its backing files), ISO, nvram file, chardev path,
-9p share or vTPM state dir must let others search it (`o+x`), no definition may turn relabelling off, and what libvirt
-does not label (a 9p share's dir, a PCI `<rom file=…>`, say) must be qemu's to use. R187 item 2 has the command that
-prints each directory that would block qemu; a base that carries R194 runs that check itself (its `R187.sh`) and refuses
-a host that fails it (a dir qemu owns, or of group kvm, passes by its owner's or group's bit; one qemu reaches by an ACL
-alone does not, as BusyBox cannot read ACLs), but it does not check what libvirt does not label (a 9p share's own dir,
-which qemu must search, read and maybe write; a `<rom file=…>`; a `<qemu:commandline>` argument): check those yourself.
-A guest that one blocks does not start until it is fixed, and an autostart guest that does not start fails the trial:
-the update falls back after ten minutes. Then fix the directories on the fallback and install the same base again with
-`tower-config boot --base <id>` (tower-update refuses an id already on the stick). An ISO a guest used stays qemu's once
-the guest stops. A site that needs user namespaces (`user.max_user_namespaces = 0` since R187) sets the key in a sysctl
-file of its own.
+with this change, every directory above a guest's disk image (and its backing files), ISO, nvram file, chardev path, 9p
+share or vTPM state dir must let others search it (`o+x`), no definition may turn relabelling off, and what libvirt does
+not label (a 9p share's dir, a PCI `<rom file=…>`, say) must be qemu's to use. R187 item 2 has the command that prints
+each directory that would block qemu, but for those above a qcow2 image's backing files, which it says how to find; a
+base that carries R194 runs that check itself (its `R187.sh`) and refuses a host that fails it (a dir qemu owns, or of
+group kvm, passes by its owner's or group's bit; one qemu reaches by an ACL alone does not, as BusyBox cannot read
+ACLs), but it does not check what libvirt does not label (a 9p share's own dir, which qemu must search, read and maybe
+write; a `<rom file=…>`; a `<qemu:commandline>` argument): check those yourself. A guest that one blocks does not start
+until it is fixed, and an autostart guest that does not start fails the trial: the update falls back after ten minutes.
+Then fix the directories on the fallback and install the same base again with `tower-config boot --base <id>`
+(tower-update refuses an id already on the stick). An ISO a guest used stays qemu's once the guest stops. A site that
+needs user namespaces (`user.max_user_namespaces = 0` since R187) sets the key in a sysctl file of its own.
+
+## sshd on another port, or an ssh server of another name (R210)
+
+bless now looks for sshd itself on the host's address, at any port, where it looked for any listener on port 22. A site
+whose `sshd_config` names another port can now be blessed; before, each of its updates was marked bad and fell back.
+There is nothing to do for it.
+
+A site whose ssh server is another program (`SSHD_BINARY` in `/etc/conf.d/sshd`, or a service of its own) must act
+before the update: the program's file name must be `sshd`, `sshd.pam` or `sshd.krb5`, or each update is marked bad and
+falls back.
 
 ## Builds, options and keys the base no longer has (R175)
 
@@ -107,6 +117,24 @@ retired mirror holds provisions with that build's own `provision.sh`, from its t
   `devices { global_filter = [ … ] }` as it is, or any other line in `/etc/lvm/*.conf` that sets `global_filter`: copy
   the base's line to the top of the file, and put your own patterns in `devices/filter`, best in
   `/etc/lvm/lvmlocal.conf`.
+- **A smartd `device` line smartd cannot read** (R211), which is refused by the build and by tower-update, with the line
+  and smartd's reason. Until now such a line left every disk unwatched (`grep smartd /var/log/messages` shows `fatal
+  syntax errors`). So are a list that names no disk and, in an `/etc/smartd.conf` of your own, a DEVICESCAN after blanks
+  or on a continued line, on which smartd scanned: name the disks.
+- **`[zfs] arc-max` and `arc-min`** (R214) with a 0 before the number, or above 18446744073709551615. zfs reads a
+  leading 0 as octal, or does not load: write the number of bytes in plain digits.
+- **A vm-backup `replica`** (R214) whose DST another line gives to another SRC, whose DST is its SRC, or with two blanks
+  before the `->`. Each failed every night: give each SRC a DST of its own, and check that it has a replica.
+- **An `/etc/crontabs/root` of your own with Windows line endings** (R213), when `[module vm-backup]` is on: the last
+  command of each such line never ran as written, a replica among them. Save the file with LF line endings, and check
+  that each replica has a recent night.
+- **A file name that ends in two dots, or in a blank and a dot** (R214), anywhere in the site directory on the build
+  box: a stick was made with it, but no host can read the file, nor build from that stick's `site/`. Rename the file; on
+  such a stick, `mdel` of mtools removes it.
+- **A site directory that holds a file git ignores** (your own excludes file counts), on the build box: such a file was
+  never in the image. Move it away, or commit it with `git add -f` if the site needs it. What macOS, Windows, editors
+  and Python leave behind (`.DS_Store`, `._*`, `Thumbs.db`, `*~`, swap files, `__pycache__`) is not refused for that.
+- **An `/etc/passwd` or `/etc/group` of your own** without the base's `chrony` line: keep it as the base has it.
 
 A `perms` file whose last line has no newline is not refused, but that line was ignored and is now applied: look at it
 before the update, as the file it names may change its mode.
@@ -172,6 +200,10 @@ build's bytes are no longer the locked builder's.
 - **USB controllers** (R206): the base now loads the EHCI, UHCI, OHCI and Renesas xHCI drivers at boot. A controller you
   pass to a guest must be in `[passthrough] ids`, which vfio-pci claims first: a `[kernel] blacklist` of `ehci_pci`,
   `uhci_hcd`, `ohci_pci` or `xhci_pci_renesas` no longer keeps it off the host.
+- **`prep-xml.sh`** makes a SPICE console VNC and virtio video VGA, and refuses (exit 1) what this image's libvirt or
+  QEMU would: other SPICE, RDP, a second video or VNC, a machine type QEMU does not list, another distribution's UEFI or
+  BIOS files, enrolled Secure Boot keys. Run it on the host, whose QEMU it asks. A script that calls it may see a
+  definition changed or refused that passed before; none of those could be defined and started as it was.
 - **`tw stage-inputs lookup` and `record`** (R198) are gone, with `SI_STORE`: each exits 2 with the usage, as an
   unknown command does. A runner that kept its stages' verdicts through them keeps them itself, keyed by `tw
   stage-inputs hash`, which is unchanged.
@@ -191,3 +223,37 @@ build's bytes are no longer the locked builder's.
 - **LVM inside a VM's disk** (R207) is no longer activated on the host. From the first boot of the new base,
   `zfs destroy` and `zpool export` no longer fail as busy for that reason. A volume group of the host's own on a zvol is
   no longer seen either: move it to a real disk, or to a dataset, before the update.
+
+## Pools, memory and replicas
+
+- **`[pool NAME]`** (R209): the base still imports no pool but `nvme` and `hdd` until you write the new key, and a build
+  now says so of each other pool a site declares (`layer: NOTE: [pool NAME] has no import`). Once the new base is kept
+  (an older one refuses the key), write `import = yes` to have every boot import the pool, never for a pool whose disk a
+  VM gets, or `import = no` when a module or a guest of yours uses it. A script of your own that imports the pool can go
+  once the key says `yes`.
+- **The boot mounts the datasets of `nvme` and `hdd` alone** (R209), where it ran `zfs mount -a`. A pool that a script
+  of yours imports with `zpool import -N` is no longer mounted along with them. Before the update, have the script run
+  `zfs mount -R NAME` after its import. Once the new base is kept, you can write `import = yes` instead, and drop the
+  script.
+- **tower-init** (R209) refuses a disk without a link in `/dev/disk/by-id/` (a VM's disk needs a serial). A script that
+  reads its messages finds other lines; the exit codes are the same.
+- **An update refused for want of memory** (R212): a base without R212 does not count the ZFS cache, and says `not
+  enough memory for a layer build` on a host whose guests leave enough. Halve the cache for the update, then run
+  tower-update again:
+
+  ```sh
+  awk '$1 == "size" { printf "%.0f\n", $3 / 2 }' /proc/spl/kstat/zfs/arcstats > /sys/module/zfs/parameters/zfs_arc_max
+  zpool sync nvme
+  ```
+
+  The next boot sets the cache back. Still refused: run the two lines once more, or stop a VM.
+- **vm-backup** (R213): where `/var/log/messages` says each night that a filesystem's replica `exists with no bk-
+  snapshot in common`, that replica was never made: another one under it ran first. The new base orders the runs but
+  cannot repair it: follow `docs/operations.md`, "A replica with others under it", once. In a crontab of your own, put a
+  DST after any DST above it.
+- **An unencrypted disk whose DST is under an encrypted dataset** (R213), an encrypted filesystem's replica included: a
+  new replica failed there every night, unless it could take that dataset's key, and still does; `/var/log/messages` now
+  says why. Give the disk a DST that is not under one or, on a pool that is itself encrypted, one in a dataset you made
+  there with `encryption=off`, and check that it has a night. New: if that dataset is read-only (`readonly=on`), a first
+  replica in it is refused; make it `readonly=off`. A replica that is there goes on until you set it aside, after a
+  rollback for example: then the same holds for the new one.

@@ -129,8 +129,8 @@ UPSTREAM_SUITE_ERE: dict[str, str] = {
     "reproducible": r'^(build/common\.sh|rootfs/usr/lib/toweros/(site|sections|modules|layer-checks)\.sh)$',
     # tower-reboot sources gen.sh after lib.sh: its refusals (gen_switch_pending, gen_twins)
     "reboot": r'^rootfs/usr/(local/sbin/tower-reboot|lib/toweros/gen\.sh)$',
-    # samba_guard is in modules/samba/render.sh (R163, R171); the fixture is the stock script, the host values the full
-    # fixture site's
+    # samba_guard is in modules/samba/render.sh (R163, R171); the fixture is a made-up stand-in for the stock script,
+    # the host values the full fixture site's
     "samba": r'^(tests/fixtures/(samba|sites)/|modules/|rootfs/usr/lib/toweros/)',
     # sections.test.sh renders the full fixture site's system.conf over the base's crontab and sshd_config
     "sections": r'^(rootfs/usr/lib/toweros/(sysconf\.awk|site\.sh|sections\.sh)$|rootfs/etc/(crontabs/root|ssh/sshd_config)$|tests/fixtures/sites/)',

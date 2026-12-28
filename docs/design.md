@@ -36,8 +36,8 @@ nothing on any remote; `--local` changes nothing. Exit 0 built, 2 the usage or n
 
 ### 2.1 Preflight (host, `build.sh`)
 
-Before an id is taken it refuses: 1. a dirty tree (committed is enough; nothing is pushed); 2. a site that is no plain
-name with a committed `system.conf`, or that `site_validate` refuses as layer-build would (§2.5a steps 1 and 7).
+Before an id is taken it refuses a dirty tree (committed is enough; nothing is pushed), and a site that is no plain name
+with a committed `system.conf`, holds a file git ignores (junk aside) or fails `site_validate` (§2.5a steps 1 and 7).
 
 ### 2.2 Version id and source snapshot (host)
 
@@ -92,8 +92,8 @@ site's layer (generation 1), 13–16 write the base, its generation and the stic
    not SYS_ADMIN; no `/dev/loop*`; logged `caps CapEff=<hex> loop=0`. `keys_check`. `lock_check` again (§2.3). 1.
    `sha256sum -c inputs.list`. 2. Offline install of `config/packages` and every module's packages (`site_packages`:
    upstream's and the site's own, enabled or not: the host never runs apk); never `apk add linux-lts` (kern §0). 3.
-   Owners asserted: chrony 101:102, shadow 0:42, the bridge helper 0:36 4710. 4. Kernel side by named tar members
-   only. 5. zfs-lts ↔ linux-lts ↔ zfs agree.
+   Owners asserted: chrony's dir chrony's (the root's passwd and group), shadow 0:42, the bridge helper 0:36 4710. 4.
+   Kernel side by named tar members only. 5. zfs-lts ↔ linux-lts ↔ zfs agree.
 6. Overlay `rootfs/`, `modules/` → `usr/share/toweros/modules/`: 0:0, modes by the git exec bit, then `config/perms`.
    6a. Every module's `[fetch]` file from `upstream/fetch/` (`mod_fetch_all`): its sha256 (and extract-sha256), its
    mode, 0:0; a `to` that two fetches name is refused (`mod_pins`).
@@ -137,8 +137,8 @@ whatever their modes; `perms`, the site's and a module's, sets any other mode; a
 exec bit. 7. Every check before a verdict: `layer_checks` (with every module's pin, enabled or not: `mod_pins_check`, as
 check.sh class 3; no `state-mounts` mountpoint at or under a link of the root, and no last line without its newline),
 `layer_refusals` (only static `ip4` + `gw4` on `[bridge br0]` over `[nic lan0]`, no `[user]` but root, no `bdfs` without
-`ids`: what bless judges), the modules' and the site's `checks.sh`; each miss is `check: FAIL layer|module NAME|site:
-…`. 8. `layer_diff` refuses a removed base path or a change under `dev/ proc/ sys/ run/ tmp/`. 9. `layer.manifest`
+`ids`: what bless judges; no replica bound to fail), every `checks.sh`, `layer_names`; a miss: `check: FAIL layer|module
+NAME|site: …`. 8. `layer_diff` refuses a removed base path, a change in `dev/ proc/ sys/ run/ tmp/`. 9. `layer.manifest`
 (`base`, `site`, `epoch`, `cmdline`, `fetch` (an enabled module's pin), `service`, `restart`, `restart-full`,
 `boot-only` (§3.12d), `path TYPE MODE UID:GID SHA256|TARGET|- PATH`, a path's fields from layer.sh's one formatter
 (`layer_rec ROOT P` gives one path's, `-` when it does not exist), `etc/shadow`'s sha256 taken with root's fields 2 and
@@ -261,7 +261,7 @@ The sizes hold for any site: the base carries every module's packages and `[fetc
 | rootfs cpio (zstd -19) | 62.5 MB [E12]; 76.7 MB, the same base; 98.9 MB, a site whose own modules `[fetch]` about 52 MB of programs (R176) | warns above 110 MB (measured + 10 %, rounded up to 5 MB) |
 | per base on the stick (`toweros/<base>/`) | ≈ 0.22 GB (modloop 113.6 MB at zstd-19/1M, §2.5 step 9; 2026-12-08); 242 MB, a site whose own modules `[fetch]` about 52 MB of programs (R176) | check.sh warns above 0.30 GB (measured + 10 %, rounded up to 0.05 GB); the 2 GiB partition (§2.8) |
 | per generation on the stick (`gen/<id>/`) | `layer.cpio.zst`: 7,374 B in 13 paths for the template; 13,434 B in 36 paths (48,152 B uncompressed) for a site with all six modules (`tests/fixtures/sites/full/`), on the base of 2026-12-08 | none |
-| a layer build on the host (§3.12a) | ≈ 2 × the RAM root in RAM scratch: the base unpacked and layer-build's copy of it (**UNVERIFIED**: from the sizes above, not measured on a host) | gen_build refuses below 1 GiB `MemAvailable` |
+| a layer build on the host (§3.12a) | 562 MiB of RAM for a RAM root of 274 MiB: the base unpacked and layer-build's copy of it (552 MiB in scratch), and the tools; some 630 MiB with a guest and a bulk write beside it (a VM of 3,000 MiB, 2026-12-27) | gen_build refuses below 1 GiB of `MemAvailable` plus what the ZFS cache can give back (its size over `c_min`, at most what its lists can evict), and below 128 MiB of `MemAvailable` alone (R212) |
 | build RAM | peak 1.68 GB, page cache included [E11] | `--memory 2g` |
 
 ### 2.11 One build profile, release; no VM snapshot
@@ -604,23 +604,23 @@ name on stdout; with BASE an untried one on BASE is none, with `--below NEWBASE`
 and with `--id ID` only when its id is ID; an entry of bless's marked id (`tw_failed_trial`) is none.
 
 **`gen_build [--check] BASEDIR SITEDIR GENID OUTDIR`** builds a generation's layer on the host with the base's own
-layer-build (§2.5a) into OUTDIR only (gen_install's GENSRC), never the stick. Checks first: BASEDIR's manifest has
-`TOWEROS_ID` and `TOWEROS_EPOCH`; `SITEDIR/system.conf` exists; each file the build parses (`system.conf`, `perms`,
-`checks.sh`, and its own modules' `module.conf`, `perms`, `checks.sh` and `render.sh`) has LF line endings (lib.sh's
-`site_crlf`, the build box's too: `site/PATH has Windows line endings: save it with LF`); the site holds no link; no
-`FILE.tower-config.tmp` may be FILE's only text (**`gen_site_lost SITEDIR`**, `tower-config edit`'s check too: one not
-empty, beside a FILE that is, or that cannot be read; refused with the way out); OUTDIR is absent or empty;
-`MemAvailable` ≥ `TW_GEN_MIN_MEM_KB` (1 GiB, §2.10). Then, in a scratch dir under `TW_SCRATCH` (`/var/tmp/toweros`, in
-RAM) removed on every exit (HUP, INT, QUIT, TERM: rc 129, 130, 131, 143, a QUIT once layer-build has ended): the site
-copied by `gen_site_copy`, the base's `rootfs.cpio.zst` unpacked, its preflight run (§3.15) unless it is the running
-base, and its layer-build run with `--epoch` the base's `TOWEROS_EPOCH` and `--id GENID`; then `base`, `SHA256SUMS` and
-lib.sh's `layer_sizes` warnings (`gen: WARN …`: class 14's limits, §5.2, the running base's). It says `built the layer
-of GENID on BASE into OUTDIR`; with `--check`, a check build no generation takes (`tower-config edit`'s), `check build
-on BASE: the layer builds (no generation is made)`. layer-build's lines pass through, the preflight's as `gen:
-preflight: …` (FAIL on stderr, WARN on stdout); a refusal is rc 2, OUTDIR untouched, 3 for a preflight's FAIL. The tools
-layer-build runs (`sh`, `cpio`, `zstd`, `touch`), and the preflight's, are the running base's: the bytes are the build
-box's while both ship the same, and a base that needs a newer one takes an intermediate base or a new stick (R174 item
-2). **`gen_site_copy SITEDIR DEST`** is the one filter of the site source: a copy without macOS's `._*` and `.DS_Store`
+layer-build (§2.5a) into OUTDIR only (gen_install's GENSRC). Checks first: BASEDIR's manifest has `TOWEROS_ID` and
+`TOWEROS_EPOCH`; `SITEDIR/system.conf` exists; each file the build parses (`system.conf`, `perms`, `checks.sh`, and its
+own modules' `module.conf`, `perms`, `checks.sh` and `render.sh`) has LF line endings (lib.sh's `site_crlf`, the build
+box's too: `site/PATH has Windows line endings: save it with LF`); the site holds no link; no `FILE.tower-config.tmp`
+may be FILE's only text (**`gen_site_lost SITEDIR`**, `tower-config edit`'s check too: one not empty, beside a FILE that
+is, or that cannot be read); OUTDIR is absent or empty; `MemAvailable` plus what the ZFS cache can give back ≥
+`TW_GEN_MIN_MEM_KB` (1 GiB, §2.10), and alone ≥ an eighth of it (R212). Then, in a scratch dir under `TW_SCRATCH`
+(`/var/tmp/toweros`, in RAM) removed on every exit (HUP, INT, QUIT, TERM: rc 129, 130, 131, 143, a QUIT once layer-build
+has ended): the site copied by `gen_site_copy`, the base's `rootfs.cpio.zst` unpacked, its preflight run (§3.15) unless
+it is the running base, and its layer-build run with `--epoch` the base's `TOWEROS_EPOCH` and `--id GENID`; then `base`,
+`SHA256SUMS` and lib.sh's `layer_sizes` warnings (`gen: WARN …`: class 14's limits, §5.2, the running base's). It says
+`built the layer of GENID on BASE into OUTDIR`; with `--check` (`tower-config edit`'s), `check build on BASE: the layer
+builds (no generation is made)`. layer-build's lines pass through, the preflight's as `gen: preflight: …` (FAIL on
+stderr, WARN on stdout); a refusal is rc 2, OUTDIR untouched, 3 for a preflight's FAIL. The tools layer-build runs
+(`sh`, `cpio`, `zstd`, `touch`), and the preflight's, are the running base's: the bytes are the build box's while both
+ship the same, and a base that needs a newer one takes an intermediate base or a new stick (R174 item 2).
+**`gen_site_copy SITEDIR DEST`** is the one filter of the site source: a copy without macOS's `._*` and `.DS_Store`
 files and the `FILE.tower-config.tmp` a cut `tower-config edit` leaves, at any depth; `gen_build`, `tower-config` and
 `gen_site_same` read `site/` through it. **`gen_site_same SITEDIR`**: rc 0 when its copy holds what the live root's
 `/etc/toweros/site/` holds (a kept switch's, not the booted one's), 1 when it differs, 2 with nothing to compare.
@@ -638,8 +638,8 @@ Makes the pools it is given and touches no other (R209): `--nvme` whatever hdd i
 `nvme` (`ashift=12`, `cachefile=none`, `/mnt/nvme`, no compression) has `nvme/vms`, each `nvme/sys/NAME` of the image's
 `state-mounts` (the base's, each module's `[dataset]`) and, with nfs, `nvme/sys/nfs`; `hdd` has `hdd/backups/toweros`.
 Every check precedes the first write: a readable state-mounts of `nvme/sys/NAME` datasets alone, no pool of that name
-importable, each device a block device with a by-id link, off the stick's disk and blank: no signature for `blkid -p`,
-its first and last 8 MiB read whole; it never wipes. Exit 0 done, 2 refused (nothing written), 1 failed after.
+imported or importable, each device a block device with a by-id link, off the stick's disk and blank: no signature for
+`blkid -p`, its first and last 8 MiB read whole; it never wipes. Exit 0 done, 2 refused (nothing written), 1 failed.
 
 ### 3.12c `tower-config` (`usr/local/sbin/tower-config edit|boot|switch|confirm|status|diff`) — R174, R177
 
@@ -678,7 +678,7 @@ by a signal (rc N): …`), but a signal that ends layer-build or a child of it i
 
 | # | Check or action |
 |---|---|
-| 1 | The checks, each a refusal with nothing written: the booted generation is blessed; no switch is pending; the stick lock (`flock -n`, held to the end of the effects; the pending check again under it); no trial is pending (`a trial is pending: FILE: reboot into it first, or replace it with tower-config boot`) but a kept switch's own (the live generation's, untried, on the running base, `gen_trial_pending --id LIVE`, R177 item 2); no twin (`gen_twins_said`'s lines, rc 2, R178); an entry the stick boots next (`sw_next_boot`: FROM); `site/` differs from the live source (`gen_site_same`, else `nothing to switch`) |
+| 1 | The checks, each a refusal with nothing written: the booted generation is blessed; no switch is pending; the stick lock (`flock -n`, held to the end of the effects; the pending check again under it); no trial is pending (`a trial is pending: FILE: reboot into it first`; for an untried one also `, or replace it with tower-config boot`, with `--base ID` when it is on another base) but a kept switch's own (the live generation's, untried, on the running base, `gen_trial_pending --id LIVE`, R177 item 2); no twin (`gen_twins_said`'s lines, rc 2, R178); an entry the stick boots next (`sw_next_boot`: FROM); `site/` differs from the live source (`gen_site_same`, else `nothing to switch`) |
 | 2 | `gen_build` of `site/` on the running base as `gen_mint`'s id, into scratch, and the layer unpacked |
 | 3 | `sw_classify` against the live layer manifest: a change that takes a reboot refuses after its lines, offering `tower-config boot` |
 | 4 | `sw_writable`: a write the apply could not make, or a root it cannot check, refuses after its lines, offering `tower-config boot`, even with `--force`; then `sw_hand_edits`: hand-edited paths refuse, named, unless `--force`, which names each it overwrites (`overwriting hand edits: /P …`); paths it cannot check refuse even with `--force` |
@@ -894,10 +894,10 @@ values shown are examples; `sites/README.md` maps each key to its file). The lin
 | `etc/lvm/lvm.conf` | in place of the lvm2 package's, whose one setting, `library_dir`, it keeps. `global_filter` rejects `/dev/zd*` and `/dev/zvol/` (R207): a VM's disk is a zvol, and lvm2's udev rule (`69-dm-lvm.rules`) activated on the host the volume groups a guest had made in it, so `zfs destroy` and `zpool export` failed as busy, and the host wrote to a raid1 volume's disk. The line stays as it is and the file's first but for comments (inside another section LVM ignores it), and nothing else in `etc/lvm/*.conf` sets `global_filter`: LVM takes a device when any of its names matches an `a` pattern, a zvol's `/dev/disk/by-id/` link too. A site's own patterns go in `devices/filter`, best in `lvmlocal.conf`. A devices file (`use_devicesfile`, off by default) replaces the filter: LVM then takes the devices it lists, no other. LVM on a real disk works as before; a whole disk given to a guest, and a loop device, are not covered |
 | `etc/sysctl.d/90-toweros.conf` | IPv6 off; `kernel.panic = 10`: Alpine's `00-alpine.conf` sets 120 after the cmdline (a booted image read 120); `kernel.dmesg_restrict = 1`, `kernel.kptr_restrict = 2`, `user.max_user_namespaces = 0` (R187: nothing in the image makes a user namespace) |
 | `etc/libvirt/qemu.conf` | `user`, `group`, `swtpm_user`, `swtpm_group`: `qemu` and `kvm` (36 and 34, the qemu package's), never root (R187); libvirt's `dynamic_ownership` (on by default) gives each guest's disks, nvram and `/dev/vfio/N` to them while it runs (for good: a read-only or shareable disk's file, an ISO's, and the backing files under a disk's top image), and its vTPM code gives them the vTPM state dir and its files for good. It re-owns files, never the directories above them, so every directory above a disk image or its backing files, an ISO, an nvram file, a chardev's path, a 9p share's dir or a vTPM state dir must let others search it (`o+x`), no definition may turn relabelling off, and what it does not label (a 9p share's dir, a PCI `<rom file=…>`) must be qemu's to use: a host whose guests ran as root checks this before it takes a base with this rule (`UPGRADING.md`, R187 item 2), and a base that carries R194 checks it itself (`preflight.d/R187.sh`, below) |
-| `usr/share/toweros/preflight.d/` | the base's checks of a host before it installs (R194): `usr/libexec/toweros/preflight [--root DIR]` runs each `DIR/usr/share/toweros/preflight.d/*.sh` (DIR `/` by default) by `sh` in C order, with `PF_BASE` = DIR and `PF_ROOT` the host's root (empty; a test hook). A check reads, writes nothing, and prints only `FAIL <check>: …` and `WARN <check>: …` lines, which the runner says after `preflight: `; a check that exits non-zero with no FAIL line, or prints another line, is a FAIL. Exit 2 on a FAIL, else 0. gen_build runs a base's own on a base other than the running one (§3.12a; tower-update's, `tower-config boot --base` and `edit --base` alike: what they build becomes a trial on this host), its refusal gen_build's 3 (tower-config's last line `the preflight of B refused this host (its lines above say why): …`), `tw deploy` the first base that carries it (its bootstrap: the running base's tower-update runs none). `R187.sh`: R187 item 2's rule for every defined guest: each dir above a path it names must let qemu search it, by the bits that apply to qemu (owner qemu, uid 36: u+x; else group kvm, gid 34: g+x; else o+x or t; an ACL is not read, so a grant by one alone is a FAIL whose line says how to pass), and no `<seclabel>` of model `dac`, or naming none, may turn relabelling off (`relabel='no'`, `type='none'`; another model's is not judged); a path absent with its parent, a locked dataset's, is a WARN, never a FAIL; what libvirt never labels (a 9p share's own dir, a `<rom file=…>`) is not judged, only the dirs above it; `ovmf.sh`: a WARN when the base's `ovmf` package is another version than the running one's (`# pkg ovmf-`, §2.6) |
+| `usr/share/toweros/preflight.d/` | the base's checks of a host before it installs (R194): `usr/libexec/toweros/preflight [--root DIR]` runs each `DIR/usr/share/toweros/preflight.d/*.sh` (DIR `/` by default) by `sh` in C order, with `PF_BASE` = DIR and `PF_ROOT` the host's root (empty; a test hook). A check reads, writes nothing, and prints only `FAIL <check>: …` and `WARN <check>: …` lines, which the runner says after `preflight: `; a check that exits non-zero with no FAIL line, or prints another line, is a FAIL, and so is one not ended in 300 s, which is stopped. Exit 2 on a FAIL, else 0. gen_build runs a base's own on a base other than the running one (§3.12a; tower-update's, `tower-config boot --base` and `edit --base` alike: what they build becomes a trial on this host), its refusal gen_build's 3 (tower-config's last line `the preflight of B refused this host (its lines above say why): …`), `tw deploy` the first base that carries it (its bootstrap: the running base's tower-update runs none). `R187.sh`: R187 item 2's rule for every defined guest: each dir above a path it names must let qemu search it, by the bits that apply to qemu (owner qemu, uid 36: u+x; else group kvm, gid 34: g+x; else o+x or t; an ACL is not read, so a grant by one alone is a FAIL whose line says how to pass; a disk's backing files are read by qemu-img only as the format the definition, or the header above, names, never in a raw image, which its guest writes), and no `<seclabel>` of model `dac`, or naming none, may turn relabelling off (`relabel='no'`, `type='none'`; another model's is not judged); a path absent with its parent, a locked dataset's, is a WARN, never a FAIL; what libvirt never labels (a 9p share's own dir, a `<rom file=…>`) is not judged, only the dirs above it; `ovmf.sh`: a WARN when the base's `ovmf` package is another version than the running one's (`# pkg ovmf-`, §2.6) |
 | network, `etc/toweros/host.conf`, sshd, keys | **rendered**: `HOST_IP4`, `HOST_GW4`, `VFIO_BDFS`, `HOST_USB_BDF` (bless's facts, §3.6); NICs named by MAC; `br0` static over `lan0`; `ListenAddress`; root's `[user root] key` lines, 0600 in 0700 (`from=`-limited where the site says so); the base's sshd: no passwords, `Subsystem sftp internal-sftp` |
 | `etc/conf.d/libvirt-guests` | `LIBVIRT_SHUTDOWN="shutdown"`, `LIBVIRT_MAXWAIT="180"` (a guest still running then is destroyed, so the wait is long; with the ~20 s the rest of a shutdown takes, it stays inside softdog's 360 s, §3.4), `LIBVIRT_START="no"`, `rc_after="nfs samba"`: at a shutdown the guests are stopped before the NFS and SMB servers (§3.11, §3.11b; neither is in a runlevel, import-hdd starts them); an absent or unstarted service is no constraint (boot §5.1) |
-| smartd | `[module smartd]`: `-n standby,48,q` per disk and `-q never` (with no disk smartd 7.5 exits 17); `restart-on = /etc/smartd.conf`, which a live switch turns into a reload (a HUP, on which smartd reads it again); its laid `conf.d/smartd`, a full restart. A disk meant to spin down needs a drive setting (EPC `Standby_Z`): in `Idle_B`, every SMART read loads its heads again |
+| smartd | `[module smartd]`: `-n standby,48,q` per disk and `-q never` (with no disk smartd 7.5 exits 17); `restart-on = /etc/smartd.conf`, which a live switch turns into a reload (a HUP, on which smartd reads it again); the module's checks have the root's smartd read the file, no disk opened, and refuse one it cannot (R211); its laid `conf.d/smartd`, a full restart. A disk meant to spin down needs a drive setting (EPC `Standby_Z`): in `Idle_B`, every SMART read loads its heads again |
 | beszel-agent | `[module beszel]`: under `supervise-daemon` (5 s delay, at most 10 respawns in 300 s), its stdout and stderr in syslog under the tag `beszel-agent` at `daemon.info` (it writes every line, its level in it, to stderr), as the account `beszel` (uid and gid 870, no login, locked: the module's `render.sh`, which `checks.sh` verifies); `/var/lib/beszel-agent` is that account's, 0700. It reads `/proc`, `/sys` and the ARC's kstat, all world-readable; SMART is off (`SMART_DEVICES` empty): `smartctl` needs root, and the agent wakes a disk it first finds in standby, which smartd's `-n standby` never does. The port must be 1024 or above: the module's checks refuse a lower one at the build, and so does the start (R183). Its fingerprint falls back to the boot id (`product_uuid` is root's, the image has no `/etc/machine-id`, and its data dir is in RAM): new at each boot, which only a WebSocket-mode hub sees |
 | `etc/init.d/zfs-zed` | replaces zfs-openrc's, whose `status()` recursed until busybox sh segfaulted (seen in a booted image's dmesg) |
 

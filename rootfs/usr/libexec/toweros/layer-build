@@ -78,7 +78,8 @@
 #   alone); etc/zfs/vdev_id.conf (udev's vdev_id helper reads it as a device is added: udev's rules' class, fail
 #   closed).
 # Not boot-only: the sysctl files (the switch's sysctl effect applies every file the sysctl service reads, in its
-# order) and etc/toweros/pools (nothing reads it at run time).
+# order), etc/toweros/pools (nothing reads it at run time) and etc/toweros/import-pools (import-hdd reads it as it
+# starts: the next boot imports a pool that a switch adds).
 
 umask 022
 LC_ALL=C

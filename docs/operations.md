@@ -47,14 +47,13 @@ holds until the next boot; `arc-max` in `[zfs]` of `system.conf` keeps the cache
 
 ## tower-config in full
 
-- `tower-config edit [FILE]` edits `site/FILE`, `system.conf` by default, the way visudo does: you edit a copy in
-  `/run` with `$EDITOR` (vi), and then the site with your change is built on the running base, with the checks a build
-  runs on a site. Two of those checks are the build box's alone: an executable file needs a `perms` line, which the
-  stick's FAT cannot show, and the bootstrap modules, which a site may not touch, are held to the modloop's. A site
-  that does not build is refused with the build's lines and nothing is written; your copy is kept, and the refusal
-  names its path. FILE may be any path inside `site/`, a new one included, such as `perms` or `rootfs/etc/motd`, named
-  plainly: a `.` part or a `//` is refused (one leading `./` is fine).
-  `edit` writes `site/` only: the running system does not change.
+- `tower-config edit [FILE]` edits `site/FILE`, `system.conf` by default, the way visudo does: you edit a copy in `/run`
+  with `$EDITOR` (vi), and then the site with your change is built on the running base, with the checks a build runs on
+  a site. A few of those checks are the build box's alone (the start of `sites/README.md` lists them): so an executable
+  file needs a `perms` line, which the stick's FAT cannot show. A site that does not build is refused with the build's
+  lines and nothing is written; your copy is kept, and the refusal names its path. FILE may be any path inside `site/`,
+  a new one included, such as `perms` or `rootfs/etc/motd`, named plainly: a `.` part or a `//` is refused (one leading
+  `./` is fine). `edit` writes `site/` only: the running system does not change.
 - `tower-config boot` builds `site/` on the running base into a new generation and writes it to the stick as the next
   boot's trial; it prints `next boot: <id> (trial)`. `--dry-run` builds and checks, and writes nothing. Running `boot`
   again before the reboot replaces that trial when it is on the same base. Any other pending trial refuses, and so do
@@ -317,6 +316,12 @@ cannot be read (above).
 
 ### A dead stick
 
+A stick can also die while the host runs. If an update passed its trial but bless could not write the stick, the kernel
+log says `… not blessed: ` and why, such as `the stick refuses writes`. The host is healthy and stays up, but the next
+reboot may not come back: replace the stick first. tower-health shows it as `boot_trial …` still `pending` 15 minutes
+after the boot, or `?` with the stick gone. When it says `boot_trial none` or `done`, look at `boot_entries`: the id in
+`boot_selected` has no plain `<id>.conf`.
+
 The pools hold the VMs and the state, and a new stick finds them as they are. The settings come back as they were in
 your last copy of `site/` (README section 7, "Keeping a copy"). On the build box, in your copy of the repository:
 
@@ -407,8 +412,8 @@ the dataset to restore it: **the datasets under `nvme/vms/guest-b` would go with
 them.**
 
 Look first that `zfs list -r -t filesystem -o name,mounted hdd/backups/vms/guest-b` says `no` to all. If `guest-b`
-itself says `yes`, do step 3 first. An older base left a dataset between two replicas mounted, and step 3 then fails
-until a reboot: `zfs set canmount=off` each `yes` under `guest-b`, once.
+itself says `yes`, do step 3 first. If a dataset under `guest-b` says `yes`, an older base left it mounted, and step 3
+would then fail until a reboot: run `zfs set canmount=off` on it, once.
 
 1. Mount the replica:
 
@@ -536,6 +541,11 @@ and keep their nights.
 
    ```sh
    wipefs -a /dev/disk/by-id/<disk>
+   ```
+
+   Then, or at once if `nvme` is not listed, make the new pool:
+
+   ```sh
    tower-init --yes --nvme '<vdev spec>'    # README section 5
    ```
 

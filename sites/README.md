@@ -17,10 +17,11 @@ After the first stick, the site lives on the stick. `provision.sh` copies your `
 edit` and `tower-config boot` (or `tower-config switch`, which applies a change live), and `tower-update` builds it
 onto every new base (the top-level README, sections 6 and 7). Your `sites/<name>/` is where the first stick started;
 to keep a history, copy the machine's site back into it and commit it (README, section 7). This reference holds for
-both copies: the machine builds its layer with the base's own layer builder and the same checks, and refuses a site
-with the same lines as the build, but for two checks only the build box can make: a file whose exec bit no `perms`
-line keeps (the stick's FAT shows no modes, see [perms](#perms)), and the bootstrap modules against the modloop (a
-site may not change `/lib/modules/`).
+both copies: the machine builds its layer with the base's own layer builder and the same checks, and refuses a site with
+the same lines as the build. A few checks only the build box can make: a file whose exec bit no `perms` line keeps (the
+stick's FAT shows no modes, see [perms](#perms)), a file that git ignores, a name that the build's own FAT tools cannot
+write ([Limits on what a site may change](#limits-on-what-a-site-may-change)), and the bootstrap modules against the
+modloop (a site may not change `/lib/modules/`).
 
 ## Contents
 
@@ -482,8 +483,8 @@ Change the value in `system.conf` instead. The paths are:
 - Directories are made 0755. A link in `rootfs/` is refused (see [What a site directory holds](#what-a-site-directory-holds)).
 - Files are copied as they are. They are not templates.
 - A file under a state dataset's mountpoint (`/etc/libvirt/qemu`, `/var/lib/libvirt`, `/var/log`, each enabled module's
-  `[dataset]`, and `/var/lib/nfs` with nfs) is never seen: the dataset is mounted over it at boot. It is not refused, but
-  a `layer: NOTE: /PATH will not be seen` line names it: put the file there on the running machine instead. An empty
+  `[dataset]`, and `/var/lib/nfs` with nfs) is never seen: the dataset is mounted over it at boot. It is not refused,
+  but a `layer: NOTE: /PATH will not be seen` line names it: put the file there on the running machine instead. An empty
   file gets no such line: it is how to have its directory made on the dataset.
 - A write that would leave the image root is refused. So is a file that would replace a directory or a directory
   that would replace a file.
@@ -604,9 +605,9 @@ a glob character included, is refused (`bad name 'NAME'`): names are words, neve
 from any working directory. In `[module NAME]` of `system.conf` the option is a key with that name.
 
 The user a package of `[packages]` makes may have another uid in the next base: Alpine gives most of them the next free
-one in install order, so one more package, upstream's or yours, moves those after it, and the files on a `[dataset]` keep
-the old number. A service that keeps state therefore runs as an account of its module's own, which its `render.sh` makes
-with a fixed uid and gid, 500 to 999, that no other account has, as `modules/beszel/render.sh` does with 870.
+one in install order, so one more package, upstream's or yours, moves those after it, and the files on a `[dataset]`
+keep the old number. A service that keeps state therefore runs as an account of its module's own, which its `render.sh`
+makes with a fixed uid and gid, 500 to 999, that no other account has, as `modules/beszel/render.sh` does with 870.
 
 ### Order of work
 

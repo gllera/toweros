@@ -170,6 +170,11 @@ reboots into the fallback, which `LoaderEntryDefault` pins (`loader_vars`; R178 
 stick is repaired and an install clears it, or the trial passes; that run's line lands only when it ends before the
 shutdown.
 
+bless starts a run too when the stick refuses the write of a trial that passed (R210). `stick_check` may then say `ok`,
+as the run only reads. What tells is `boot_trial … pending`, or `?` with the stick gone. Of an unrenamed trial, whose
+`boot_trial` is `none`, or `done` when sd-boot's rename was lost, it is `boot_entries`: the running id has no blessed
+entry. While that write still hangs in its sync, `boot_trial` says `done`: the rename is in memory, not on the stick.
+
 ## tower-vm-backup result file
 
 `/usr/local/sbin/tower-vm-backup SRC DST` (cron `30 1 * * *`, one call per `[module vm-backup] replica`, one after
@@ -182,9 +187,9 @@ another in one line; design §3.14, R147, R150) appends one line per run that re
 
 `<src>` may hold blanks; `<bk-snapshot>` is `bk-<UTC yyyymmdd-HHMMSS>`. The file is chosen as for stick-check
 (`/var/log/toweros/vm-backup` on the `nvme/sys/log` dataset, else `/run/toweros/vm-backup`). A refusal (another run
-holds the lock, SRC is not a volume or a filesystem, DST's pool is not imported, no common `bk-` snapshot, no free
-stamp) exits 2 and writes no line: it leaves one kmsg record (R164), and at the consumer a missing or stale line is
-what alarms.
+holds the lock, SRC is not a volume or a filesystem, DST's pool is not imported, no common `bk-` snapshot, an
+unencrypted SRC that would lie in the clear under an encrypted dataset, no free stamp) exits 2 and writes no line: it
+leaves one kmsg record (R164), and at the consumer a missing or stale line is what alarms.
 
 ## Goldens (`tests/fixtures/tower-health/expected/`)
 
