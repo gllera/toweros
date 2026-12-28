@@ -49,6 +49,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from . import extension
@@ -57,6 +58,9 @@ from .shell import run_ash
 USAGE = "usage: build.sh [--site NAME] [--inputs-from <id> | --fetch] [--local]"
 ID = re.compile(r"toweros-([0-9]{8})\.([0-9]+)")  # common.sh's ID_BRE; id_key is its sort_ids
 SITE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+# what may lie ignored in a site's directory without a word: gen.sh's gen_site_copy's names (macOS's, a cut tower-config
+# edit's), Windows's, and editors' backups, swaps and locks
+JUNK = ("._*", ".DS_Store", "*.tower-config.tmp", "Thumbs.db", "desktop.ini", "*~", ".*.sw[a-p]", ".#*", "#*#")
 NETWORK_NONE = ["--network", "none", "--memory", "2g", "--memory-swap", "2g"]
 
 
@@ -245,11 +249,16 @@ class Build:
             raise Fail(f"the build host is {arch}: the image stages run x86_64 apk install scripts and beszel-agent, "
                        "so they need an x86_64 Docker box")
 
-        r = self.git("rev-parse", "--git-dir", stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        r = self.git("rev-parse", "--git-dir", stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                     env=dict(os.environ, LC_ALL="C"))
         if r.returncode:
-            why = r.stderr.decode("utf-8", "surrogateescape").strip().split("\n")[0]
-            raise Fail(f"git reads no repository here ({why}): the build is of a commit, which a downloaded archive "
-                       "lacks: use git clone")
+            why = r.stderr.decode("utf-8", "surrogateescape").strip()
+            if "not a git repository (or any" in why:  # no .git here nor above
+                why = why.split("\n")[0]
+                raise Fail(f"git reads no repository here ({why}): the build is of a commit, which a downloaded "
+                           "archive lacks: use git clone")
+            log(why)  # another user's checkout (safe.directory), a worktree whose repository is gone: git says the cure
+            raise Fail("git cannot read this repository (its lines above)")
         if (self.git("diff", "--quiet").returncode or self.git("diff", "--cached", "--quiet").returncode
                 or output(["git", "status", "--porcelain"], cwd=self.root)[1]):
             sys.stderr.flush()
@@ -277,15 +286,17 @@ class Build:
         os.environ["TOWEROS_SITE"] = site
         log(f"build: site {site}")
         # what the dirty-tree test does not see and git archive would leave out with no word: a site's file that an
-        # ignore rule (the user's own too) or status.showUntrackedFiles hides
+        # ignore rule (the user's own too) or status.showUntrackedFiles hides, but for JUNK
         rc, hidden = output(["git", "status", "--porcelain", "--untracked-files=all", "--ignored", "--",
                              f"sites/{site}"], cwd=self.root)
         if rc:
             raise Fail(f"git status of sites/{site} failed")
-        if hidden:
-            log(hidden)
+        lines = [x for x in hidden.split("\n") if x and not _is_junk(x[3:].strip('"'))]
+        if lines:
+            log("\n".join(lines))
             raise Fail(f"sites/{site} holds files git ignores or hides (the lines above), which the build of the "
-                       "committed tree would leave out: commit them (git add -f), or move them away")
+                       "committed tree would leave out: move away what the site does not need, and commit what it does "
+                       "(git add -f)")
         # its system.conf, judged here as layer-build (image.sh step 12) would judge it, with the same lines: a
         # refusal costs no id, no fetch and no base build
         if ash(self.common, "site_validate", str(sitedir), str(self.root), cwd=self.root).returncode:
@@ -552,6 +563,12 @@ class Build:
             return
         log(f"build: quarantined {rel}/: {why}: its SHA256SUMS is SHA256SUMS.failed, which provision.sh and "
             "tower-update refuse")
+
+
+def _is_junk(path: str) -> bool:
+    """A file of a site that nobody means to build (JUNK, by its name, or under a __pycache__)."""
+    *dirs, name = path.split("/")
+    return "__pycache__" in dirs or any(fnmatchcase(name, j) for j in JUNK)
 
 
 def _nonempty(p: Path) -> bool:

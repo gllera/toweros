@@ -138,6 +138,8 @@ class BuildCase(unittest.TestCase):
         put(self.repo / "sites/bad/system.conf", "[host]\nname = bad\n")
         put(self.repo / "sites/bad/refuse", "")
         self.realenv = dict(os.environ, HOME=str(self.tmp / "home"), XDG_CACHE_HOME=str(self.tmp / "cache"),
+                            XDG_CONFIG_HOME=str(self.tmp / "home/.config"),
+                            GIT_CONFIG_GLOBAL=str(self.tmp / "home/.gitconfig"),
                             TMPDIR=str(self.tmp), GIT_CONFIG_NOSYSTEM="1", GIT_CEILING_DIRECTORIES=str(self.tmp),
                             GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                             GIT_COMMITTER_EMAIL="t@t", FAKE=str(self.fake))
@@ -439,7 +441,8 @@ class CommittedTree(BuildCase):
         r = self.build_sh()
         self.assertRefused(r, "!! sites/t/rootfs/etc/my.key",
                            "build: ERROR: sites/t holds files git ignores or hides (the lines above), which the build "
-                           "of the committed tree would leave out: commit them (git add -f), or move them away")
+                           "of the committed tree would leave out: move away what the site does not need, and commit "
+                           "what it does (git add -f)")
         self.real_git("add", "-f", "sites/t/rootfs/etc/my.key")
         self.real_git("commit", "-qm", "the key")
         r = self.build_sh()
@@ -454,7 +457,31 @@ class CommittedTree(BuildCase):
         r = self.build_sh("--site", "new")
         self.assertRefused(r, "?? sites/new/system.conf",
                            "build: ERROR: sites/new holds files git ignores or hides (the lines above), which the "
-                           "build of the committed tree would leave out: commit them (git add -f), or move them away")
+                           "build of the committed tree would leave out: move away what the site does not need, and "
+                           "commit what it does (git add -f)")
+
+    def test_junk_git_ignores_refuses_nothing(self):
+        # what macOS, Windows, editors and Python leave beside a site's files: no site means them, and the commit, and
+        # so the image, holds none
+        junk = (".DS_Store", "rootfs/.DS_Store", "rootfs/etc/._motd", "._system.conf", ".system.conf.swp",
+                "rootfs/etc/.motd.swo", "system.conf~", "rootfs/a b~", ".#system.conf", "#system.conf#", "Thumbs.db",
+                "rootfs/desktop.ini", "system.conf.tower-config.tmp", "modules/m/__pycache__/a.cpython-312.pyc")
+        put(self.tmp / "ignore", "*\n")
+        put(self.tmp / "home/.gitconfig", f"[core]\n\texcludesFile = {self.tmp}/ignore\n")
+        for j in junk:
+            put(self.repo / "sites/t" / j, "junk\n")
+        r = self.build_sh()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("!! ", r.stdout)
+        (self.fake / "calls").unlink()
+        # names that only look like it are a site's own, and are named without the junk
+        real = ("rootfs/etc/.env", "rootfs/etc/DS_Store", "rootfs/etc/x.swp", "rootfs/x~/my.key")
+        for f in real:
+            put(self.repo / "sites/t" / f, "k\n")
+        r = self.build_sh()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual([x for x in r.stdout.split("\n") if x.startswith("!! ")],
+                         [f"!! sites/t/{f}" for f in sorted(real)])
 
     def test_a_tree_without_git(self):
         shutil.rmtree(self.repo / ".git")
@@ -464,6 +491,24 @@ class CommittedTree(BuildCase):
         self.assertEqual(len(lines), 3, r.stdout)  # the start line and the refusal, each with its newline
         self.assertRegex(lines[1], r"^build: ERROR: git reads no repository here \(.+\): the build is of a commit, "
                                    r"which a downloaded archive lacks: use git clone$")
+
+    def test_a_repository_git_refuses_to_read(self):
+        # it is there, so no archive and no git clone: git's own lines, whose cure is the right one
+        self.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1"  # git's own hook: the checkout is another user's
+        r = self.build_sh()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("\nfatal: detected dubious ownership in repository at ", r.stdout)
+        self.assertIn("git config --global --add safe.directory ", r.stdout)
+        self.assertTrue(r.stdout.endswith("\nbuild: ERROR: git cannot read this repository (its lines above)\n"),
+                        r.stdout)
+        del self.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"]
+        shutil.rmtree(self.repo / ".git")
+        put(self.repo / ".git", f"gitdir: {self.tmp}/gone/.git/worktrees/w\n")  # a worktree whose repository went away
+        r = self.build_sh()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.endswith(f"\nfatal: not a git repository: {self.tmp}/gone/.git/worktrees/w\n"
+                                          "build: ERROR: git cannot read this repository (its lines above)\n"),
+                        r.stdout)
 
 
 # every file Python opens while a case runs (the "open" audit event: open(), io.open, os.open)
