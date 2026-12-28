@@ -151,7 +151,7 @@ left "$(printf '%s' "$out" | grep -oE "<os[[:space:]][^>]*firmware=['\"]bios['\"
 	printf '%s' "$fw" | grep '^<loader' | grep -Eiv 'pflash|ovmf|edk2|\.fd$')" \
 	"BIOS firmware that is not in this image: delete the <loader> line, and firmware='bios' if <os> has it, and QEMU starts the guest on its own BIOS"
 cure=
-[ -z "$fw" ] || cure="delete the <loader> and <nvram> elements$osfw, and libvirt picks the image's own; the guest loses its saved boot entries: if it does not start by itself, pick its loader once in the firmware's setup"
+[ -z "$fw" ] || cure="delete the <loader> and <nvram> elements (a <varstore> too)$osfw, and libvirt picks the image's own; the guest loses its saved boot entries: if it does not start by itself, pick its loader once in the firmware's setup"
 keys=$(printf '%s' "$out" | grep -oE '<feature[[:space:]][^>]*>' | grep enrolled-keys | grep "enabled=['\"]yes")
 [ -z "$keys" ] || cure="$cure${cure:+; }delete the $keys line: the image has no firmware with Secure Boot keys enrolled, and Secure Boot lets everything start until you enroll keys in the firmware's setup"
 [ -z "$cure" ] || left "$fw${fw:+$nl}$keys" "UEFI firmware that is not in this image: $cure"

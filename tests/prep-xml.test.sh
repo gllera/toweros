@@ -265,7 +265,7 @@ fwbad() { # NAME ATTR LINE...: refused, each of the lines named, and what to do
 	nm=$1; shift
 	uefi "$@"
 	check "$nm -> rc 1, empty stdout" fail_run
-	check "$nm: says to delete both, and what goes" grep -q 'delete the <loader> and <nvram> elements.*boot entries' "$W/err"
+	check "$nm: says to delete both, and what goes" grep -q 'delete the <loader> and <nvram> elements (a <varstore> too).*boot entries' "$W/err"
 	shift
 	for l; do check "$nm: names ${l%% *}" grep -qF -- "${l%%.fd*}.fd" "$W/err"; done
 }
