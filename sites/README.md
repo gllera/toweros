@@ -197,8 +197,15 @@ Optional.
 
 | Key | Need | Card | Type | Default | What it does |
 |---|---|---|---|---|---|
-| `cmdline` | optional | one | `words` | none | Extra kernel command-line words, for example the IOMMU switch and CPU isolation. They go first on the image's boot command line (its `cmdline` file), before the base's own words. |
+| `cmdline` | optional | one | `words` | none | Extra kernel command-line words, for example Intel's IOMMU switch (`intel_iommu=on`; AMD's IOMMU is on by itself) and CPU isolation. They go first on the image's boot command line (its `cmdline` file), before the base's own words. |
 | `blacklist` | optional | one | `words` | none | Kernel modules to keep from loading: one `blacklist WORD` line each in `/etc/modprobe.d/site.conf`. It does not hold for a module the base loads by name at boot (`/usr/share/toweros/bootstrap-modules`), the USB host controllers' drivers among them: a controller for a guest goes in `[passthrough] ids`. |
+
+The CPUs run at the `performance` governor, which favours speed over idle power. A word here cannot change that: the
+base's own `cpufreq.default_governor=performance` comes after yours, and the kernel keeps the last. To use another, one
+that a CPU's `scaling_available_governors` lists, write its name into each
+`/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` at every boot. For that, a module of yours with `[service
+local]` and `runlevel = default` starts the base's `local` service, which runs your executable files
+`/etc/local.d/*.start`.
 
 ### [passthrough]
 
@@ -313,9 +320,16 @@ key = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHubKeyExampleHubKeyExampleHubK
 ### nfs
 
 An NFSv4-only server. It has no options. Its package, `nfs-utils`, comes with the base. It binds to the host's
-address and is in no runlevel: the pool import starts it, and its exports are yours to manage at run time. Its
-state is the dataset `nvme/sys/nfs`, which `tower-init` makes when nfs is enabled; on a machine set up before
-enabling it, make it once with `zfs create -o mountpoint=legacy nvme/sys/nfs`, or nfs refuses to start.
+address and is in no runlevel: the pool import starts it. Its state is the dataset `nvme/sys/nfs`, which `tower-init`
+makes when nfs is enabled; on a machine set up before enabling it, make it once with `zfs create -o mountpoint=legacy
+nvme/sys/nfs`, or nfs refuses to start.
+
+The exports are yours to manage at run time. While nfs runs, write them into `/var/lib/nfs/shares.exports`, a line for
+each folder as in any `/etc/exports`, then run `rc-service nfs reload`:
+
+```
+/mnt/hdd/media 192.0.2.0/24(rw,no_subtree_check)
+```
 
 A live switch (`tower-config switch`) that enables nfs starts it once the hdd pool is imported. Its module declares
 no `restart-on`: nfs's reload re-reads only the exports, and a restart would drop the clients. The file the module
@@ -330,7 +344,18 @@ renders, `/etc/conf.d/nfs`, holds the host's address, a change a switch refuses 
 
 Samba with guest access and no shares of its own. Its Samba packages come with the base. It refuses to start unless
 `/mnt/hdd` is a mount point. It puts a dataset `nvme/sys/samba` at `/var/lib/samba`, so the site needs a pool
-named `nvme`. Samba is in no runlevel. The shares are yours to manage at run time.
+named `nvme`. Samba is in no runlevel: the pool import starts it.
+
+The shares are yours to manage at run time. Write them into `/var/lib/samba/shares.conf`, as in any `smb.conf`, then
+run `rc-service samba reload`; `testparm -s` finds the mistakes. A guest acts as the user `nobody`, who must be allowed
+into the folder. An `account` logs in once you give it a password on the machine, with `smbpasswd -a NAME`.
+
+```
+[media]
+path = /mnt/hdd/media
+read only = no
+guest ok = yes
+```
 
 Samba serves SMB on port 445 alone: smbd runs, nmbd does not, and NetBIOS (137 to 139) is off. A Windows client finds
 the share by DNS name or address, not by browsing the network.
