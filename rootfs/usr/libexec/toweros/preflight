@@ -13,8 +13,8 @@
 # "preflight: ", in the checks' order. A check that exits non-zero with no FAIL line is one: "FAIL <check>: the check
 # failed (rc N)"; a line of any other form is one too: "FAIL <check>: an unexpected line: <line>". <check> is the
 # file's name without .sh; a file without .sh is no check. A check's stdin is /dev/null, its stderr this one's. One that
-# has not ended in PF_CHECK_SECS (300) is stopped with all it started, and is a FAIL: "FAIL <check>: the check did not
-# end in 300 s: stopped", after what it had said.
+# has not ended in PF_CHECK_SECS (300) is killed, and is a FAIL after what it had said: "FAIL <check>: the check did not
+# end in 300 s: stopped" (said of any check that is killed, rc 137). What a check leaves running is killed when it ends.
 # Exit: 0 no FAIL line (WARN lines may be printed); 2 a FAIL line, or the usage (on stderr, nothing run).
 # A check's environment: LC_ALL=C; PF_BASE, DIR without its trailing / (empty for /), whose files a check may read (its
 # etc/toweros-manifest, say); PF_ROOT (empty), the test hook: the prefix of every host path a check reads
@@ -34,22 +34,23 @@ PF_ROOT=${PF_ROOT:-}
 lim=${PF_CHECK_SECS:-300}
 export PF_BASE PF_ROOT
 
-# what runs a check ($1 its file, $2 its name, $3 the limit), in a session of its own: at the limit timeout's TERM ends
-# the whole of it, as a child left behind would hold the pipe its lines are read from (what a check runs under a timeout
-# of its own is in another group with coreutils, and ends at that one's)
-# shellcheck disable=SC2016 # expanded by the sh it is given to
-run='c=$2 s=$3
-stop() { echo "FAIL $c: the check did not end in $s s: stopped"; kill -KILL 0; }
-trap stop TERM
-sh "$1" < /dev/null &
-wait "$!"'
-
 rc=0
 for f in "$PF_BASE"/usr/share/toweros/preflight.d/*.sh; do
 	[ -f "$f" ] || continue
 	c=${f##*/}
 	c=${c%.sh}
-	out=$(setsid timeout "$lim" sh -c "$run" - "$f" "$c" "$lim")
+	# in a session of its own, killed whole when the check ends, as a child left behind would hold the pipe its lines
+	# are read from (one under coreutils' timeout is in another group, and ends at that limit). A terminal's Ctrl-C does
+	# not reach that session, and this shell acts on one only once $( ) has ended: so the trap, which kills the session
+	# at once (its pid too: a signal may come before setsid has made the group)
+	out=$(
+		trap 'kill -KILL "-$!" "$!" 2> /dev/null; exit 1' HUP INT QUIT TERM
+		setsid timeout -s KILL "$lim" sh "$f" < /dev/null &
+		wait "$!"
+		crc=$?
+		kill -KILL "-$!" 2> /dev/null
+		exit "$crc"
+	)
 	crc=$?
 	said=$(printf '%s\n' "$out" | while IFS= read -r l; do
 		case $l in
@@ -58,7 +59,11 @@ for f in "$PF_BASE"/usr/share/toweros/preflight.d/*.sh; do
 		*) printf 'preflight: FAIL %s: an unexpected line: %s\n' "$c" "$l" ;;
 		esac
 	done)
-	if printf '%s\n' "$said" | grep -q '^preflight: FAIL '; then
+	if [ "$crc" -eq 137 ]; then
+		said="$said${said:+
+}preflight: FAIL $c: the check did not end in $lim s: stopped"
+		rc=2
+	elif printf '%s\n' "$said" | grep -q '^preflight: FAIL '; then
 		rc=2
 	elif [ "$crc" -ne 0 ]; then
 		said="$said${said:+

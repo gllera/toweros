@@ -18,6 +18,7 @@ D=$B/usr/share/toweros/preflight.d
 U1=0f2a6c1e-3b4d-4e5f-8a9b-1c2d3e4f5a6b # g1's uuid: its vTPM's state dir
 OVMF1='# pkg ovmf-0.0.202602-r0 x86_64 {edk2} (BSD MIT) [installed]'
 OVMF2='# pkg ovmf-0.0.202605-r0 x86_64 {edk2} (BSD MIT) [installed]'
+SETSID=$(PATH=$REALPATH command -v setsid) # the real one
 ME="$(id -un) $(id -gn)" # the fixture tree's owner and group, as ls prints them
 R187L="g1: its definition turns relabelling off (a dac or model-less <seclabel> with relabel='no' or type='none'): remove it, so that libvirt gives qemu its paths"
 
@@ -27,7 +28,7 @@ R187L="g1: its definition turns relabelling off (a dac or model-less <seclabel> 
 # no backing file; setsid the real one
 world() {
 	unset PF_QEMU_UID PF_QEMU_GID PF_PROBE_SECS PF_CHECK_SECS
-	stub setsid "exec $(PATH=$REALPATH command -v setsid) \"\$@\"" # PATH kept: what it runs finds the stubs
+	stub setsid "exec $SETSID \"\$@\"" # PATH kept: what it runs finds the stubs
 	umask 022
 	mkdir -p "$H/etc/libvirt/qemu/nvram" "$H/mnt/nvme/vms/g1" "$H/mnt/hdd/iso" "$H/mnt/hdd/share" \
 		"$H/var/log/libvirt/qemu" "$H/var/lib/libvirt/swtpm/$U1/tpm2" "$H/dev/zvol/nvme/vms/g2" "$B/etc" \
@@ -447,6 +448,55 @@ check 'rc 2' eq "$rc" 2
 check 'said, in place' eq "$(out)" "$(printf '%s\n' 'preflight: WARN R999: before' \
 	'preflight: FAIL R999: the check did not end in 1 s: stopped' 'preflight: WARN z: after')"
 check 'what it started is gone' gone "$(cat "$H/pid")"
+rm "$H/fifo"
+
+t pf-check-leaves-a-child
+# a check that ends but leaves a child that holds its stdout: the child is stopped, the check's lines and its code kept,
+# and the runner does not wait for the limit
+world
+mkfifo "$H/fifo"
+PF_CHECK_SECS=15
+export PF_CHECK_SECS
+for c in 0 3; do
+	printf 'cat "$PF_ROOT/fifo" &\necho $! > "$PF_ROOT/pid"\necho "WARN R999: done"\nexit %s\n' "$c" > "$D/R999.sh"
+	s=$(date +%s)
+	pf
+	check "exit $c: before the limit" [ $(($(date +%s) - s)) -lt 10 ]
+	check '...the child is gone' gone "$(cat "$H/pid")"
+	if [ "$c" = 0 ]; then
+		check '...rc 0' eq "$rc" 0
+		check '...its line alone' eq "$(out)" 'preflight: WARN R999: done'
+	else
+		check '...rc 2' eq "$rc" 2
+		check '...its line, then its code' eq "$(out)" \
+			"$(printf '%s\n' 'preflight: WARN R999: done' 'preflight: FAIL R999: the check failed (rc 3)')"
+	fi
+done
+rm "$H/fifo"
+
+t pf-signal-ends-a-hung-check
+# a Ctrl-C (INT to the caller's whole group, as a terminal sends it) or a TERM while a check hangs: the caller, waiting
+# as gen_build does, ends at once, and nothing of the check is left running, though it is in a session of its own
+world
+mkfifo "$H/fifo"
+printf '{ echo $$; cat "$PF_ROOT/fifo" & echo $!; } > "$PF_ROOT/p"\nmv "$PF_ROOT/p" "$PF_ROOT/pids"\ncat "$PF_ROOT/fifo"\n' \
+	> "$D/R999.sh"
+printf '%s\n' 'trap "exit 130" INT' 'trap "exit 143" TERM' 'echo $$ > "$T/work/caller.pid"' \
+	"pf=\$(PF_CHECK_SECS=15 PF_ROOT=$H sh $PF --root $B)" 'echo "went on: $?"' > "$T/work/caller"
+for g in INT:130 TERM:143; do
+	rm -f "$H/pids"
+	{ wait_for "$H/pids" && kill "-${g%:*}" "-$(cat "$T/work/caller.pid")"; } &
+	s=$(date +%s)
+	# in the foreground, as a background job's INT is ignored
+	timeout -s KILL 20 "$SETSID" sh "$T/work/caller" > "$T/work/out" 2> "$T/work/err"
+	rc=$?
+	check "$g: the caller ends at once" [ $(($(date +%s) - s)) -lt 10 ]
+	check '...by its trap' eq "$rc" "${g#*:}"
+	check '...going no further' eq "$(out)" ''
+	check '...the check was running' eq "$(wc -l < "$H/pids")" 2
+	while read -r p; do check "...$g: what it ran is gone" gone "$p"; done < "$H/pids"
+	wait
+done
 rm "$H/fifo"
 
 t pf-unexpected-line
