@@ -11,6 +11,7 @@ import errno
 import io
 import os
 import pty
+import re
 import shutil
 import signal
 import subprocess
@@ -506,9 +507,9 @@ class CommittedTree(BuildCase):
         put(self.repo / ".git", f"gitdir: {self.tmp}/gone/.git/worktrees/w\n")  # a worktree whose repository went away
         r = self.build_sh()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertTrue(r.stdout.endswith(f"\nfatal: not a git repository: {self.tmp}/gone/.git/worktrees/w\n"
-                                          "build: ERROR: git cannot read this repository (its lines above)\n"),
-                        r.stdout)
+        # git's words for it are its own: an older one names the repository that is gone, git 2.56 the .git file
+        self.assertRegex(r.stdout, rf"\nfatal: [^\n]*{re.escape(str(self.tmp))}/(gone/\.git/worktrees/w|repo/\.git)\n"
+                                   r"build: ERROR: git cannot read this repository \(its lines above\)\n\Z")
 
 
 # every file Python opens while a case runs (the "open" audit event: open(), io.open, os.open)
