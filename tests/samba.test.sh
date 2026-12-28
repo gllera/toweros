@@ -31,6 +31,10 @@ guard() ( SAMBA_RENDER_LIB=1; . "$MS/render.sh"; samba_guard "$@" )
 smb_start_pre() ( RC_SVCNAME=samba; . "$SMB" > /dev/null; start_pre )
 
 t samba-guard-edit
+# measured on the script in a built base (samba-server-openrc 4.23.8-r0): this holds the pin to that value; that the
+# package still ships it, a build with samba enabled says
+check "render.sh's pin is the package's script's" grep -qx \
+	'SAMBA_STOCK_SHA256=64383d96f9bb8ad895ba69e76ac61322ac0ff7000b79f3403b3e718476b08601' "$ROOT/modules/samba/render.sh"
 cp "$T/samba.stock" "$SMB"
 chmod 0755 "$SMB"
 ino=$(stat -c %i "$SMB")
