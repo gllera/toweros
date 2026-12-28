@@ -262,8 +262,7 @@ mkdir "$H/mnt/nvme/base"
 : > "$H/mnt/nvme/base/b"
 mkfifo "$H/mnt/nvme/base/fifo"
 for l in '/mnt/nvme/base/b|' '/mnt/nvme/base/b|raw' '/mnt/nvme/base/b|vmdk' '/mnt/nvme/base/b|nbd' \
-	'/mnt/nvme/base/fifo|qcow2' '/mnt/nvme/base|qcow2' '/mnt/nvme/base/none|qcow2' 'nbd:192.0.2.1:10809|qcow2' \
-	'json:{"driver":"nbd","host":"192.0.2.1"}|qcow2'; do
+	'/mnt/nvme/base/fifo|qcow2' '/mnt/nvme/base|qcow2' '/mnt/nvme/base/none|qcow2' 'nbd:192.0.2.1:10809|qcow2'; do
 	: > "$T/calls"
 	info "/mnt/nvme/vms/g1/disk0.qcow2|$l"
 	pf
@@ -271,6 +270,14 @@ for l in '/mnt/nvme/base/b|' '/mnt/nvme/base/b|raw' '/mnt/nvme/base/b|vmdk' '/mn
 	check '...nothing said' eq "$(out)" ''
 	check '...the disk alone is opened' eq "$(probed)" 'qcow2 /mnt/nvme/vms/g1/disk0.qcow2'
 done
+: > "$T/calls"
+j='json:{"driver":"file","filename":"/mnt/nvme/base/b"}'
+info "/mnt/nvme/vms/g1/disk0.qcow2|$j|qcow2"
+pf
+check 'a json: name, whose file libvirt may open: rc 0' eq "$rc" 0
+check '...a WARN: it is not followed' eq "$(out)" \
+	"preflight: WARN R187: g1: $H/mnt/nvme/vms/g1/disk0.qcow2: its backing file is $j: not followed, the dirs above it are not checked"
+check '...the disk alone is opened' eq "$(probed)" 'qcow2 /mnt/nvme/vms/g1/disk0.qcow2'
 chmod 0700 "$H/mnt/nvme/base"
 for l in '/mnt/nvme/base/b|' '/mnt/nvme/base/fifo|qcow2'; do
 	info "/mnt/nvme/vms/g1/disk0.qcow2|$l"
@@ -324,6 +331,17 @@ disk "<driver name='qemu' type='raw'/>
       </mirror>"
 pf
 check "a raw disk's qcow2 mirror: the mirror alone" eq "$(out)$(probed)" 'qcow2 /mnt/nvme/base/m'
+: > "$T/calls"
+disk "<driver name='qemu' type='qcow2'/>
+      <source file='/mnt/nvme/vms/g1/disk0.qcow2'>
+        <dataStore type='file'>
+          <format type='raw'/>
+          <source file='/mnt/nvme/base/m'/>
+        </dataStore>
+      </source>"
+pf
+check "a qcow2 disk's raw data file: the disk alone, as qcow2" eq "$(out)$(probed)" \
+	'qcow2 /mnt/nvme/vms/g1/disk0.qcow2'
 : > "$T/calls"
 disk "$D0
       <mirror type='file' job='copy'>

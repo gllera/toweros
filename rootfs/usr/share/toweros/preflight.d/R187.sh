@@ -25,8 +25,10 @@
 # only when the definition does not say itself what is under it; that file, in turn, only as the format the header above
 # it names. No format, or one but qcow2, qcow and qed (raw has no header, vmdk's names files qemu-img opens): not asked.
 # One layer a call, qemu-img info -U -f FORMAT, which opens that file alone, and a regular one only. A backing name that
-# is no path (nbd:…, json:…) ends the chain. A call not ended in PF_PROBE_SECS is stopped: "WARN R187: <guest>: <image>:
-# qemu-img did not end in N s: the files under it are not checked". No qemu-img on the host: no chain is read.
+# is no path (nbd:…) ends the chain; a json:… one, which may hold a path that libvirt opens, is said: "WARN R187:
+# <guest>: <image>: its backing file is json:…: not followed, the dirs above it are not checked". A call not ended in
+# PF_PROBE_SECS is stopped: "WARN R187: <guest>: <image>: qemu-img did not end in N s: the files under it are not
+# checked". No qemu-img on the host: no chain is read.
 # What libvirt never labels must be qemu's to use too (a 9p share's own dir, which qemu must search, read and maybe
 # write; a <rom file=…>; a <qemu:commandline> argument): the owner's choice, not judged here, only the dirs above it.
 # Reads only; every host path under $PF_ROOT. Test hooks: PF_QEMU_UID (36), PF_QEMU_GID (34), PF_PROBE_SECS (30: a disk
@@ -56,14 +58,16 @@ layers() {
 		else if (n && t == "source" && at("file") != "") img[n] = at("file")
 	}' "$1"
 }
-# chain FORMAT IMAGE: the path of each file under IMAGE, a line each; "t FILE" for one whose qemu-img was stopped. 200
-# layers at most, so that a loop ends
+# chain FORMAT IMAGE: the path of each file under IMAGE, a line each; "t FILE" for one whose qemu-img was stopped, "j
+# FILE: TEXT" for one whose backing file has a json: name. 200 layers at most, so that a loop ends
 chain() {
 	k=$1 f=$2 n=0
 	while [ "$n" -lt 200 ] && [ -f "$PF_ROOT$f" ]; do
 		case $k in qcow2 | qcow | qed) ;; *) return ;; esac
 		o=$(timeout -s KILL "$lim" qemu-img info -U -f "$k" "$PF_ROOT$f" < /dev/null 2> /dev/null)
 		[ $? -ne 137 ] || { echo "t $f"; return; }
+		j=$(printf '%s\n' "$o" | sed -n 's/^backing file: json:/json:/p')
+		[ -z "$j" ] || { echo "j $f: its backing file is $j"; return; }
 		k=$(printf '%s\n' "$o" | sed -n 's/^backing file format: //p')
 		# "backing file: NAME", and " (actual path: PATH)" after a relative NAME
 		f=$(printf '%s\n' "$o" | sed -n -e 's/^backing file: \(\/.*\)/\1/p' \
@@ -96,7 +100,7 @@ for x in "$PF_ROOT"/etc/libvirt/qemu/*.xml; do
 		layers "$x" | while IFS= read -r l; do chain "${l%% *}" "${l#* }"; done
 	} | sort -u | while IFS= read -r p; do
 		# "d DIR" for each dir above a path that can be checked, "w PATH" for one that cannot; sorted, a parent first
-		case $p in 't '*) echo "$p" && continue ;; esac
+		case $p in [jt]' '*) echo "$p" && continue ;; esac
 		if [ -e "$PF_ROOT$p" ] || [ -e "$PF_ROOT${p%/*}" ]; then
 			d=${p%/*}
 			while [ -n "$d" ]; do
@@ -110,6 +114,7 @@ for x in "$PF_ROOT"/etc/libvirt/qemu/*.xml; do
 		p=$PF_ROOT${l#? }
 		case $l in
 		w*) echo "WARN R187: $g: $p is absent (a locked dataset?): not checked" ;;
+		j*) echo "WARN R187: $g: $p: not followed, the dirs above it are not checked" ;;
 		t*) echo "WARN R187: $g: $p: qemu-img did not end in $lim s: the files under it are not checked" ;;
 		*)
 			# shellcheck disable=SC2046 # ls's words: mode, links, uid, gid, …
