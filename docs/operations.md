@@ -406,6 +406,10 @@ Here `disk.img` in the dataset `nvme/vms/guest-b`. Copy the file alone out of th
 the dataset to restore it: **the datasets under `nvme/vms/guest-b` would go with it, and its replica does not hold
 them.**
 
+Look first that `zfs list -r -t filesystem -o name,mounted hdd/backups/vms/guest-b` says `no` to all. If `guest-b`
+itself says `yes`, do step 3 first. An older base left a dataset between two replicas mounted, and step 3 then fails
+until a reboot: `zfs set canmount=off` each `yes` under `guest-b`, once.
+
 1. Mount the replica:
 
    ```sh

@@ -394,9 +394,13 @@ zvol, as a VM disk is: `nvme/vms/<vm>/disk0`) or, for a VM whose disk is an imag
 file (`nvme/vms/<vm>`; a dataset under it is not included). A filesystem's replica never mounts by itself: mount it by
 hand to take a file from it. DST is a dataset on a pool that is imported, such as one under `hdd/`; it is made on the
 first run, and its parents with it, and it is not to be used for anything else. To run the replicas at another hour, put
-their commands in a `rootfs/etc/crontabs/root` of your own; the build refuses one that lacks any of them. There too, put
-`hdd/backups/vms/guest-b` before `hdd/backups/vms/guest-b/data`: the other way round, the one above is [refused every
-night](../docs/operations.md#a-replica-with-others-under-it).
+their commands in a `rootfs/etc/crontabs/root` of your own; the build refuses one that lacks any of them. A DST cannot
+be made once one under it has run: `hdd/backups/vms/guest-b`, added later than `hdd/backups/vms/guest-b/data` or after
+it in a crontab of your own, is [refused every night](../docs/operations.md#a-replica-with-others-under-it).
+
+**An encrypted disk's replica is encrypted, under the same key.** An unencrypted disk's cannot go under an encrypted
+dataset, an encrypted filesystem's replica included: its run fails, and `/var/log/messages` says so. Give it a DST that
+is not under one.
 
 **A VM disk's replica is the disk alone.** The VM's definition, its nvram and its vTPM state (without which a Windows
 guest asks for its BitLocker recovery key) are in two datasets of the base, `nvme/sys/qemu` and `nvme/sys/libvirt`, and

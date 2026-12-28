@@ -1,17 +1,19 @@
 #!/bin/sh
 # tests/vm-backup.test.sh: rootfs/usr/local/sbin/tower-vm-backup (design §3.14, R147, R150, R164), under busybox ash:
 #   docker run --rm -v "$PWD":/w:ro alpine:3.24.2 sh /w/tests/run.sh vm-backup
-# zfs is a stub over files in $T/zfs: ds.<name> (the dataset exists), type.<name>, snaps.<name> (one snapshot name
-# per line, in the order they were made), head.<name> (the last snapshot received: the dataset's content is that one's,
-# even once it is destroyed); list -t snapshot prints them as they were made with -s createtxg, else in no promised
-# order (here by name); send prints one line, recv reads it and records the snapshot. As zfs does, snapshot and recv
-# refuse a name the dataset has, send -i a base it has not, recv an incremental onto any content but its base's (DST's
-# latest) and a full stream onto a dataset that exists; each case breaks one thing. A dataset with enc.<name> is
-# encrypted, its key not loaded: as measured on ZFS 2.4.5, nothing is created and no plain stream received under it but
-# with -o encryption=off, which a raw stream and an incremental refuse. Knobs in $T/stub: send.rc (send
-# fails before its stream), send.big (send's stream goes on for 4 MiB, more than a pipe holds, as a real one: a recv
-# that stops reading kills it with SIGPIPE), send.endrc (send's status after its whole stream), recv.rc (recv fails
-# once it read the first line).
+# zfs is a stub over files in $T/zfs: ds.<name> (the dataset exists; holds its name), type.<name>, ro.<name>
+# (readonly=on, for those under it too), cm.<name> (canmount), snaps.<name> (one snapshot name per line, in the order
+# they were made), head.<name> (the last snapshot received: the dataset's content is that one's, even once it is
+# destroyed); list -t snapshot prints them as they were made with -s createtxg, else in no promised order (here by
+# name); send prints one line, recv reads it and records the snapshot. As zfs does, snapshot and recv refuse a name the
+# dataset has, send -i a base it has not, recv an incremental onto any content but its base's (DST's latest) and a full
+# stream onto a dataset that exists; each case breaks one thing. enc.<name> holds the encryption root of an encrypted
+# dataset, key.<root> says that its key is loaded. As measured on ZFS 2.4.5: without -o encryption=off, which a raw
+# stream and an incremental refuse, what is created under an encrypted dataset takes its key, which must be loaded, and
+# a plain stream too, but only one of a pool without the embedded_data feature. Knobs in $T/stub: noembed (the source
+# pool is such a one), fail.at (the Nth get or list of the run fails), send.rc (send fails before its stream), send.big
+# (send's stream goes on for 4 MiB, more than a pipe holds, as a real one: a recv that stops reading kills it with
+# SIGPIPE), send.endrc (send's status after its whole stream), recv.rc (recv fails once it read the first line).
 . "$(dirname "$0")/harness.sh"
 SUT=$ROOT/rootfs/usr/local/sbin/tower-vm-backup
 SRC=nvme/vms/vm1/disk0 DST=hdd/backups/vms/vm1/disk0
@@ -19,29 +21,40 @@ S=nvme_vms_vm1_disk0 D=hdd_backups_vms_vm1_disk0
 NEW=bk-20261016-013000
 ZFS_BODY='Z=$T/zfs
 enc() { printf "%s" "$1" | tr / _; }
+root() { cat "$Z/enc.$(enc "$1")" 2> /dev/null || echo -; }
+loaded() { [ -f "$Z/key.$(enc "$(root "$1")")" ]; }
 for a; do n=$a; done
+case $1 in get | list) echo >> "$T/stub/reads"
+	[ "$(grep -c "" "$T/stub/reads")" != "$(cat "$T/stub/fail.at" 2> /dev/null)" ] || exit 1 ;; esac
 case $1 in
-get) case " $* " in
-	*" written "*) echo 4096 ;;
-	*" encryption "*) if [ -f "$Z/enc.$(enc "$n")" ]; then echo aes-256-gcm; else echo off; fi ;;
-	*) [ -f "$Z/ds.$(enc "$n")" ] || exit 1; cat "$Z/type.$(enc "$n")" 2> /dev/null || echo filesystem ;;
+get) [ "$5" = written ] || [ -f "$Z/ds.$(enc "$n")" ] || exit 1
+	case $5 in
+	written) echo 4096 ;;
+	type) cat "$Z/type.$(enc "$n")" 2> /dev/null || echo filesystem ;;
+	encryption) if [ "$(root "$n")" = - ]; then echo off; else echo aes-256-gcm; fi ;;
+	keystatus) if [ "$(root "$n")" = - ]; then echo -; elif loaded "$n"; then echo available; else echo unavailable; fi ;;
+	canmount) cat "$Z/cm.$(enc "$n")" 2> /dev/null || echo on ;;
+	readonly) while [ ! -f "$Z/ro.$(enc "$n")" ]; do case $n in */*) n=${n%/*} ;; *) echo off; exit ;; esac; done; echo on ;;
+	*) exit 1 ;;
 	esac ;;
 list) [ -f "$Z/ds.$(enc "$n")" ] || exit 1
 	case " $* " in
 	*" -t snapshot "*) o=sort; case " $* " in *" -s createtxg "*) o=cat ;; esac
 		$o "$Z/snaps.$(enc "$n")" 2> /dev/null | sed "s|^|$n@|" ;;
-	*" -r "*) for f in "$Z/ds.$(enc "$n")" "$Z/ds.$(enc "$n")"_*; do [ ! -f "$f" ] || echo "${f##*/ds.}"; done ;;
+	*" -r "*) for f in "$Z/ds.$(enc "$n")" "$Z/ds.$(enc "$n")"_*; do [ ! -f "$f" ] || cat "$f"; done ;;
 	*) echo "$n" ;;
 	esac ;;
 snapshot) rc=$(cat "$T/stub/snapshot.rc" 2> /dev/null || echo 0); [ "$rc" = 0 ] || exit "$rc"
 	f=$Z/snaps.$(enc "${2%@*}"); ! grep -qxF "${2#*@}" "$f" 2> /dev/null || exit 1; echo "${2#*@}" >> "$f" ;;
 destroy) f=$Z/snaps.$(enc "${2%@*}"); grep -vxF "${2#*@}" "$f" > "$f.n"; mv "$f.n" "$f" ;;
-create) [ -f "$Z/ds.$(enc "${n%/*}")" ] && [ ! -f "$Z/ds.$(enc "$n")" ] || exit 1
-	[ ! -f "$Z/enc.$(enc "${n%/*}")" ] || case " $* " in *" -o encryption=off "*) ;; *) exit 1 ;; esac
-	: > "$Z/ds.$(enc "$n")" ;;
+create) u=${n%/*}; [ -f "$Z/ds.$(enc "$u")" ] && [ ! -f "$Z/ds.$(enc "$n")" ] || exit 1
+	[ "$(root "$u")" = - ] || case " $* " in *" -o encryption=off "*) ;; *) loaded "$u" || exit 1
+		root "$u" > "$Z/enc.$(enc "$n")" ;; esac
+	case " $* " in *" -o canmount=off "*) echo off > "$Z/cm.$(enc "$n")" ;; esac
+	echo "$n" > "$Z/ds.$(enc "$n")" ;;
 send) rc=$(cat "$T/stub/send.rc" 2> /dev/null || echo 0); [ "$rc" = 0 ] || exit "$rc"; b=-
 	[ "$3" != -i ] || { b=${4#@}; grep -qxF "$b" "$Z/snaps.$(enc "${n%@*}")" || exit 1; }
-	if [ -f "$Z/enc.$(enc "${n%@*}")" ]; then echo "STREAM $b raw $n"; else echo "STREAM $b plain $n"; fi
+	if [ "$(root "${n%@*}")" = - ]; then echo "STREAM $b plain $n"; else echo "STREAM $b raw $n"; fi
 	[ ! -f "$T/stub/send.big" ] || exec dd if=/dev/zero bs=65536 count=64 2> /dev/null
 	exit "$(cat "$T/stub/send.endrc" 2> /dev/null || echo 0)" ;;
 recv) read -r _ b k s; rc=$(cat "$T/stub/recv.rc" 2> /dev/null || echo 0)
@@ -49,10 +62,12 @@ recv) read -r _ b k s; rc=$(cat "$T/stub/recv.rc" 2> /dev/null || echo 0)
 	d=$(enc "$n") s=${s#*@}; ! grep -qxF "$s" "$Z/snaps.$d" 2> /dev/null || exit 1
 	e=; case " $* " in *" -o encryption=off "*) e=1 ;; esac
 	if [ "$b" = - ]; then [ ! -f "$Z/ds.$d" ] && [ -f "$Z/ds.$(enc "${n%/*}")" ] || exit 1
-		if [ "$k" = raw ]; then [ -z "$e" ] || exit 1; : > "$Z/enc.$d"
-		else [ -n "$e" ] || [ ! -f "$Z/enc.$(enc "${n%/*}")" ] || exit 1; fi
+		u=${n%/*}
+		if [ "$k" = raw ]; then [ -z "$e" ] || exit 1; echo "$n" > "$Z/enc.$d"
+		elif [ -z "$e" ] && [ "$(root "$u")" != - ]; then loaded "$u" && [ -f "$T/stub/noembed" ] || exit 1; root "$u" > "$Z/enc.$d"; fi
+		: > "$Z/ro.$d"; case " $* " in *" -o canmount=noauto "*) echo noauto > "$Z/cm.$d" ;; esac
 	else [ -z "$e" ] && grep -qxF "$b" "$Z/snaps.$d" && [ "$(cat "$Z/head.$d")" = "$b" ] || exit 1; fi
-	: > "$Z/ds.$d"; echo "$s" >> "$Z/snaps.$d"; echo "$s" > "$Z/head.$d" ;;
+	echo "$n" > "$Z/ds.$d"; echo "$s" >> "$Z/snaps.$d"; echo "$s" > "$Z/head.$d" ;;
 *) exit 1 ;;
 esac'
 
@@ -61,22 +76,38 @@ world() { # world [SRC-SNAP…]: SRC a volume with those snapshots, DST's grandp
 	mkdir -p "$T/zfs" "$TW_PROC/self"
 	printf 'tmpfs / tmpfs rw 0 0\nnvme/sys/log %s zfs rw 0 0\n' "$TW_VARLOG" > "$TW_PROC/self/mounts"
 	echo volume > "$T/zfs/type.$S"
-	: > "$T/zfs/ds.$S"
-	: > "$T/zfs/ds.hdd_backups_vms"
+	echo "$SRC" > "$T/zfs/ds.$S"
+	echo hdd > "$T/zfs/ds.hdd"
+	echo hdd/backups > "$T/zfs/ds.hdd_backups"
+	echo hdd/backups/vms > "$T/zfs/ds.hdd_backups_vms"
 	for _s; do echo "$_s" >> "$T/zfs/snaps.$S"; done
 	stub zfs "$ZFS_BODY"
 }
 dst() { # dst SNAP…: DST exists with those snapshots, its content the last bk- one's
-	: > "$T/zfs/ds.$D"
+	echo "$DST" > "$T/zfs/ds.$D"
 	for _s; do echo "$_s" >> "$T/zfs/snaps.$D"; case $_s in bk-*) echo "$_s" > "$T/zfs/head.$D" ;; esac; done
 }
-src() { # src NAME volume|filesystem [encrypted]: one more source
+src() { # src NAME volume|filesystem [ROOT]: one more dataset, a source or not; encrypted under ROOT's key when given
 	_e=$(printf %s "$1" | tr / _)
 	echo "$2" > "$T/zfs/type.$_e"
-	: > "$T/zfs/ds.$_e"
-	[ -z "${3:-}" ] || : > "$T/zfs/enc.$_e"
+	echo "$1" > "$T/zfs/ds.$_e"
+	[ -z "${3:-}" ] || echo "$3" > "$T/zfs/enc.$_e"
 }
-run() { TW_BK_STAMP=${STAMP-20261016-013000} sh "$SUT" "$@" > "$T/out" 2> "$T/err"; rc=$?; }
+load() { : > "$T/zfs/key.$(printf %s "$1" | tr / _)"; } # load ROOT: its key
+is_enc() { [ -f "$T/zfs/ds.$(printf %s "$1" | tr / _)" ] && [ -f "$T/zfs/enc.$(printf %s "$1" | tr / _)" ]; } # NAME: there, encrypted
+in_clear() { # what holds data, not encrypted, under an encrypted dataset
+	for _f in "$T/zfs"/snaps.*; do
+		_n=${_f##*/snaps.}
+		[ ! -f "$T/zfs/enc.$_n" ] && [ -s "$_f" ] && [ -f "$T/zfs/ds.$_n" ] || continue
+		_n=$(cat "$T/zfs/ds.$_n") _u=$_n
+		while [ "$_u" != "${_u%/*}" ]; do
+			_u=${_u%/*}
+			[ ! -f "$T/zfs/enc.$(printf %s "$_u" | tr / _)" ] || { echo "$_n under $_u"; break; }
+		done
+	done
+}
+absent() { [ ! -f "$T/zfs/ds.$(printf %s "$1" | tr / _)" ]; }
+run() { rm -f "$T/stub/reads"; TW_BK_STAMP=${STAMP-20261016-013000} sh "$SUT" "$@" > "$T/out" 2> "$T/err"; rc=$?; }
 nights() { # nights STAMP…: a run at each stamp, all of them ok
 	for _s; do
 		STAMP=$_s run $SRC $DST
@@ -182,31 +213,114 @@ line() { # line STAMP NAME…: each NAME's replica, nvme/vms/NAME -> hdd/backups
 	_st=$1; shift
 	for _d; do STAMP=$_st run "nvme/vms/$_d" "hdd/backups/vms/$_d"; [ "$rc" = 0 ] || printf '%s:%s ' "$_d" "$rc"; done
 }
+B=hdd/backups/vms/b
 t under-a-filesystems-replica
 world
-src nvme/vms/b filesystem; src nvme/vms/b/data volume; src nvme/vms/b/enc volume encrypted; src nvme/vms/b/deep/x volume
-check 'the first night: all four' eq "$(line 20261016-013000 b b/data b/enc b/deep/x)" ''
-check 'a dataset missing between is made, never mounted' called 'zfs create -o canmount=off hdd/backups/vms/b/deep'
+src nvme/vms/b filesystem; src nvme/vms/b/data volume; src nvme/vms/b/enc volume nvme/vms/b/enc
+src nvme/vms/b/deep/x volume; src nvme/vms/b/deep/more/y volume
+check 'the first night: all five' eq "$(line 20261016-013000 b b/data b/enc b/deep/x b/deep/more/y)" ''
+check 'a dataset missing between is made, never mounted' called "zfs create -o canmount=off $B/deep"
+check '... one missing under it too' called "zfs create -o canmount=off $B/deep/more"
 check 'no encryption asked for under a plain one' not called_like 'encryption=off'
-check 'the second night: all four' eq "$(line 20261017-013000 b b/data b/enc b/deep/x)" ''
+check 'the second night: all five' eq "$(line 20261017-013000 b b/data b/enc b/deep/x b/deep/more/y)" ''
 check '... incremental' called 'zfs send -w -i @bk-20261016-013000 nvme/vms/b@bk-20261017-013000'
 
-t under-an-encrypted-filesystems-replica # its key is not here: what is not encrypted on SRC cannot take it
+# not_made DST RC TOP: SRC, not encrypted, to DST ends with RC, nothing of it is made, and the log names TOP and the cure
+not_made() {
+	: > "$TW_KMSG"
+	_was=$(snaps "$S")
+	run $SRC "$1"
+	check "$1: exit $2" eq "$rc" "$2"
+	check '... nothing of it is there' absent "$1"
+	check '... no snapshot of it is left' eq "$(snaps "$S")" "$_was"
+	check '... the log says the cure' logged "$SRC → $1 .*: $1 is under $3, which is encrypted: give $SRC a DST that is not"
+}
+t under-an-encrypted-filesystems-replica # its key not loaded: an encrypted disk brings its own, any other does not go
 world
-src nvme/vms/b filesystem encrypted; src nvme/vms/b/data volume; src nvme/vms/b/enc volume encrypted
-src nvme/vms/b/deep/x volume; src nvme/vms/b/dark/y volume encrypted
-check 'the first night: all five' eq "$(line 20261016-013000 b b/data b/enc b/deep/x b/dark/y)" ''
-check 'a plain source stays plain' called 'zfs recv -u -o readonly=on -o volmode=none -o encryption=off hdd/backups/vms/b/data'
-check 'an encrypted one goes raw' called 'zfs recv -u -o readonly=on -o volmode=none hdd/backups/vms/b/enc'
-check 'a dataset missing between' called 'zfs create -o canmount=off -o encryption=off hdd/backups/vms/b/deep'
-check 'the second night: all five' eq "$(line 20261017-013000 b b/data b/enc b/deep/x b/dark/y)" ''
+src nvme/vms/b filesystem nvme/vms/b; src nvme/vms/b/enc volume nvme/vms/b; src nvme/vms/b/dark/y volume nvme/vms/b
+src nvme/vms/b/sub filesystem nvme/vms/b; src nvme/vms/b/data volume; src nvme/vms/b/sub/z volume
+src nvme/vms/b/deep/x volume; src nvme/vms/b/dark/w volume
+enc='b b/enc b/dark/y b/sub'
+# shellcheck disable=SC2086 # words
+check 'the first night: the encrypted ones' eq "$(line 20261016-013000 $enc)" ''
+for d in $enc; do check "$d: encrypted" is_enc "hdd/backups/vms/$d"; done
+check 'a dataset missing between holds no data: it needs no key' called "zfs create -o canmount=off -o encryption=off $B/dark"
+check 'the others do not go' eq "$(line 20261016-013000 b/data b/deep/x b/dark/w b/sub/z)" 'b/data:1 b/deep/x:2 b/dark/w:2 b/sub/z:1 '
+# shellcheck disable=SC2086 # words
+check 'the second night' eq "$(line 20261017-013000 $enc b/data b/deep/x b/dark/w b/sub/z)" 'b/data:1 b/deep/x:2 b/dark/w:2 b/sub/z:1 '
+check 'none in the clear under an encrypted one' eq "$(in_clear)" ''
+not_made $B/vm1 1 $B
+check '... the record is as it was' res "fail $SRC $NEW full written=0 secs=[0-9]* recv rc 1 (send rc [0-9]*)\$"
+check '... the log too' logged "$SRC → $B/vm1 failed: recv rc 1 (send rc [0-9]*): $B/vm1 is .* (see "
+not_made $B/deep/vm1 2 $B
+check '... why' logged "refused: cannot create $B/deep: "
+snapped=$(grep -c "^zfs snapshot" "$T/calls")
+not_made $B/dark/vm1 2 $B
+check '... the dataset above is not encrypted: refused before the snapshot' eq "$(grep -c "^zfs snapshot" "$T/calls")" "$snapped"
+check 'a night of it that is there goes on' eq "$(src $B/dark/vm1 volume
+	echo bk-20261015-013000 | tee "$T/zfs/snaps.$S" "$T/zfs/snaps.hdd_backups_vms_b_dark_vm1" > "$T/zfs/head.hdd_backups_vms_b_dark_vm1"
+	run $SRC $B/dark/vm1; echo "$rc")" 0
 
-t under-a-locked-dataset # an encrypted dataset of the admin's own: nothing goes there in the clear
+t under-an-encrypted-dataset-of-ones-own # what goes there takes its key, or does not go
+A=hdd/backups/vms/own
+for is in '' 'snaps' 'snaps ro' 'snaps cm' 'ro cm' 'snaps ro cm'; do # a source itself, read-only, mounted by hand
+	world
+	src $A filesystem $A; src $A/plain filesystem
+	for f in $is; do case $f in snaps) echo bk-20261015-013000 ;; cm) echo noauto ;; esac > "$T/zfs/$f.hdd_backups_vms_own"; done
+	check "($is)" true
+	not_made $A/vm1 1 $A
+	not_made $A/deep/vm1 2 $A
+	not_made $A/plain/vm1 2 $A
+	[ "$is" = 'snaps ro cm' ] || { # as this script leaves a replica: else no dataset is made there in the clear
+		src nvme/vms/enc volume nvme/vms/enc
+		run nvme/vms/enc $A/deep/enc
+		check 'an encrypted source, its parent missing: exit 2, not made' eq "$rc$(absent $A/deep || echo ", made")" 2
+	}
+	load $A
+	not_made $A/vm1 1 $A
+	not_made $A/plain/vm1 2 $A
+	: > "$T/stub/noembed"
+	run $SRC $A/vm1
+	check 'a stream that can take the key takes it' eq "$rc$(in_clear)" 0
+	check '... encrypted' is_enc $A/vm1
+	STAMP=20261017-013000 run $SRC $A/deep/vm1
+	check '... the same with a dataset missing between' eq "$rc$(in_clear)" 0
+	check '... encrypted' is_enc $A/deep/vm1
+	rm "$T/stub/noembed"
+done
 world
-: > "$T/zfs/enc.hdd_backups_vms"
-run $SRC hdd/backups/vms/vm1
-check 'exit 1' eq "$rc" 1
-check 'not in the clear' not called_like 'encryption=off'
+src $A filesystem $A; src nvme/vms/enc volume nvme/vms/enc
+: > "$TW_KMSG"
+run nvme/vms/enc $A/deep/enc
+check 'an encrypted source, its parent not made: exit 2' eq "$rc" 2
+check '... the cure' logged "refused: cannot create $A/deep: $A/deep/enc is under $A, which is encrypted: give nvme/vms/enc a DST that is not"
+echo 1 > "$T/stub/recv.rc"; : > "$TW_KMSG"
+run nvme/vms/enc $A/enc
+rm "$T/stub/recv.rc"
+check '... its stream brings its key: a receive that fails is not laid to that' not logged 'which is encrypted'
+
+t one-encrypted-above-another # the cure names the uppermost, or the next DST would be under that one
+world
+src hdd/backups/vms filesystem hdd/backups/vms; src nvme/vms/b filesystem nvme/vms/b
+check 'the encrypted one is received raw' eq "$(line 20261016-013000 b)" ''
+not_made $B/vm1 1 hdd/backups/vms
+
+t a-read-of-zfs-fails # each one in turn: never a replica in the clear under an encrypted dataset
+for d in $B/vm1 $B/dark/vm1 $B/deep/vm1; do
+	i=0 bad=
+	while i=$((i + 1)); do
+		world
+		src nvme/vms/b filesystem nvme/vms/b; src nvme/vms/b/dark/y volume nvme/vms/b
+		[ -z "$(line 20261015-013000 b b/dark/y)" ] || bad="$bad setup"
+		echo "$i" > "$T/stub/fail.at"
+		run $SRC "$d"
+		rm "$T/stub/fail.at"
+		[ "$rc" != 0 ] && [ -z "$(in_clear)" ] && absent "$d" || bad="$bad $i:$rc"
+		[ "$(grep -c '' "$T/stub/reads")" -ge "$i" ] && [ "$i" -lt 60 ] || break
+	done
+	check "$d: none of $((i - 1)) reads" eq "$bad" ''
+	check '... there were some' [ "$i" -gt 5 ]
+done
 
 t made-for-the-replicas-under-it # the filesystem's replica came after: its DST is a plain dataset, and no stream fits
 world
