@@ -5,8 +5,8 @@ the generic base: sites/NAME/ (R171, R174); every container gets it as TOWEROS_S
 CLI, the knobs, the containers, the tag rules, the log and the exit codes are its. --local (R170) is accepted and
 changes nothing: the build is local only (R175).
 Steps:
-  preflight (§2.1): clean tree, the site, none of its files ignored or hidden by git, and its system.conf (validated as
-    layer-build validates it, common.sh's site_validate)
+  preflight (§2.1): clean tree, the site, none of its files ignored or hidden by git (but for JUNK), and its
+    system.conf (validated as layer-build validates it, common.sh's site_validate)
   builder image (§2.3): built from build/ (no attestation), its packages held to build/builder.lock (lock_check:
     refused when one that writes the image drifted, unless TOWEROS_BUILDER_DRIFT=warn; nothing tagged or fetched)
   id allocation (§2.2): the next toweros-YYYYMMDD.N (UTC, from SOURCE_DATE_EPOCH), above every build tag of this
@@ -297,10 +297,10 @@ class Build:
             raise Fail(f"sites/{site} holds files git ignores or hides (the lines above), which the build of the "
                        "committed tree would leave out: move away what the site does not need, and commit what it does "
                        "(git add -f)")
-        # its system.conf, judged here as layer-build (image.sh step 12) would judge it, with the same lines: a
-        # refusal costs no id, no fetch and no base build
+        # its system.conf and its files' names, judged here as layer-build (image.sh step 12) would judge them, with the
+        # same lines: a refusal costs no id, no fetch and no base build
         if ash(self.common, "site_validate", str(sitedir), str(self.root), cwd=self.root).returncode:
-            raise Fail(f"sites/{site}/system.conf is refused (the lines above): nothing was tagged, fetched or built")
+            raise Fail(f"sites/{site} is refused (the lines above): nothing was tagged, fetched or built")
         log(f"build: sites/{site}/system.conf validates")
 
         if self.inputs_from:

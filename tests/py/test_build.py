@@ -406,14 +406,14 @@ class SiteName(BuildCase):
                            ("", "build: ERROR: --site '' is not a site name ([a-z0-9][a-z0-9_-]*)"),
                            ("t\nt", "build: ERROR: --site 't\nt' is not a site name ([a-z0-9][a-z0-9_-]*)"),
                            ("nosuch", "build: ERROR: no sites/nosuch/system.conf: --site names a directory of sites/"),
-                           ("bad", "build: ERROR: sites/bad/system.conf is refused (the lines above): nothing was "
+                           ("bad", "build: ERROR: sites/bad is refused (the lines above): nothing was "
                                    "tagged, fetched or built")):
             for mode in ("--local", "--fetch"):
                 r = self.build_sh(mode, "--site", site)
                 self.assertEqual(r.returncode, 1, (site, mode))
                 self.assertTrue(r.stdout.endswith(line + "\n"), (site, mode, r.stdout))
         refusal = ["check: FAIL layer: refused", "system.conf: [host] bogus: unknown key",
-                   "check: FAIL layer: refused again", "build: ERROR: sites/bad/system.conf is refused (the lines "
+                   "check: FAIL layer: refused again", "build: ERROR: sites/bad is refused (the lines "
                    "above): nothing was tagged, fetched or built"]
         self.assertEqual(r.stdout.split("\n")[-5:-1], refusal, "site_validate's lines, stdout and stderr, in order")
         self.assertEqual([c for c in self.calls() if c.startswith(("git tag", "git push", "docker", "ssh"))], [])

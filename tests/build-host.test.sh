@@ -206,7 +206,7 @@ EOF
 build --site bad
 check "a key the schema lacks is refused" [ "$(rc)" = 1 ]
 check "with the validator's line, as layer-build prints it" out_has '^system.conf: \[host\] bogus: unknown key$'
-check "and a line naming the site's file" out_has '^build: ERROR: sites/bad/system.conf is refused'
+check "and a line naming the site" out_has '^build: ERROR: sites/bad is refused'
 check "before any tag (origin)" [ -z "$(remote_tags)" ]
 check "before any tag (the clone)" [ -z "$(local_tags)" ]
 check "no ssh" [ "$(ncalls '^ssh')" = 0 ]

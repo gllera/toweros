@@ -224,7 +224,7 @@ Without `[zfs]`, or with no key in it, the file is not written.
 
 | Key | Need | Card | Type | Default | What it does |
 |---|---|---|---|---|---|
-| `arc-max` | optional | one | `bytes` | none | Becomes `zfs_arc_max=VALUE`, in bytes. |
+| `arc-max` | optional | one | `bytes` | none | Becomes `zfs_arc_max=VALUE`, in bytes: the most RAM the ZFS cache takes. |
 | `arc-min` | optional | one | `bytes` | none | Becomes `zfs_arc_min=VALUE`, in bytes. |
 | `option` | optional | list | `zfsopt` | none | Each value is copied as it is, for example `zfs_prefetch_disable=1`. |
 
@@ -741,7 +741,7 @@ The boot-time health check (bless) currently judges one fixed shape of network, 
 The build refuses any site outside that shape, and two mistakes that would leave a machine bless fails or nobody can
 log in to, with one of these lines. `build.sh` checks them first, before it takes a build id or fetches anything: all
 but the last are printed as `check: FAIL layer: ...`, every one that applies, and the build ends with `build: ERROR:
-sites/<name>/system.conf is refused (the lines above): nothing was tagged, fetched or built`. The last, two `[bridge]`
+sites/<name> is refused (the lines above): nothing was tagged, fetched or built`. The last, two `[bridge]`
 sections, is printed alone as `sections: one [bridge] at most in this release`, with no `check:` prefix. The layer's
 checks refuse the same lines again, ending with `layer: N check(s) failed`.
 
