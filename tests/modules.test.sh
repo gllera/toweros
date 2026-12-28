@@ -1442,6 +1442,11 @@ check '... another DST, a longer SRC' eq "$(cronck "0 4 * * * ${V1}0; $TVB nvme/
 	"1
 $(lacks nvme/vms/vm1/disk0 | cut -c1-60)
 $(lacks nvme/vms/vm3/disk0 | cut -c1-60)"
+# crond hands sh the carriage return of a CRLF line (measured on BusyBox): it ends the DST, or is an argument of its own
+CRLF="check: FAIL module vm-backup: etc/crontabs/root: a line that runs $TVB ends in a carriage return (Windows line endings), which cron makes part of the command: save the file with LF line endings"
+check '... Windows line endings: rc 1' eq "$(cronck "0 4 * * * $V1; $V3\r\n15 4 * * * $V11 \r\n")$(cat "$W/out")" "1$CRLF"
+check '... on another job, or in a comment, which cron cuts: rc 0' \
+	eq "$(cronck "# $V1\r\n0 4 * * * $V1; $V3; $V11 # a note\r\n0 5 * * * /usr/local/sbin/my-job\r\n")$(cat "$W/out")" 0
 rm "$CV/etc/crontabs/root"
 mod_checks "$W/ur" vm-backup "$UM/vm-backup" "$CV" > "$W/out"
 check '... no crontab at all: rc 1' eq "$?:$(wc -l < "$W/out")" 1:3
