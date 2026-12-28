@@ -26,7 +26,7 @@ R187L="g1: its definition turns relabelling off (a dac or model-less <seclabel> 
 # and the base's, with one ovmf; the base's root holding this tree's checks; qemu-img a stub that says each image has
 # no backing file
 world() {
-	unset PF_QEMU_UID PF_QEMU_GID
+	unset PF_QEMU_UID PF_QEMU_GID PF_PROBE_SECS
 	umask 022
 	mkdir -p "$H/etc/libvirt/qemu/nvram" "$H/mnt/nvme/vms/g1" "$H/mnt/hdd/iso" "$H/mnt/hdd/share" \
 		"$H/var/log/libvirt/qemu" "$H/var/lib/libvirt/swtpm/$U1/tpm2" "$H/dev/zvol/nvme/vms/g2" "$B/etc" \
@@ -40,10 +40,10 @@ world() {
 	stub qemu-img 'for a; do :; done; printf "image: %s\nfile format: qcow2\n" "$a"'
 }
 # pf [ARGS…]: the runner against the host (PF_ROOT=$H), on the base (--root $B) unless ARGS are given: rc in $rc,
-# stdout and stderr in $T/work/{out,err}
+# stdout and stderr in $T/work/{out,err}; one that hangs is ended after 20 s (rc 143 or 124)
 pf() {
 	[ $# -gt 0 ] || set -- --root "$B"
-	PF_ROOT=$H sh "$PF" "$@" > "$T/work/out" 2> "$T/work/err" < /dev/null
+	PF_ROOT=$H timeout 20 sh "$PF" "$@" > "$T/work/out" 2> "$T/work/err" < /dev/null
 	rc=$?
 }
 out() { cat "$T/work/out"; }
@@ -54,6 +54,30 @@ blocks() {
 	echo "preflight: FAIL R187: ${3:-g1}: $H$1 blocks qemu ($2 $ME): chmod o+x $H$1 (or give it to qemu with u+x, or to" \
 		'group kvm with g+x; an ACL is not read)'
 }
+# info LAYERS: qemu-img a stub that answers as the real one does, one layer a call. LAYERS: lines
+# "IMAGE|BACKING|FORMAT", IMAGE and BACKING without $H, FORMAT empty for a header that names none; a relative BACKING gets
+# its actual path. Asked without -f, or for more than one layer (--backing-chain), it says GUESSED in $T/calls
+info() {
+	printf '%s\n' "$1" > "$T/work/layers"
+	stub qemu-img 'for f; do :; done
+case " $* " in *" --backing-chain "*) echo GUESSED >> "$T/calls" ;; *" -f "*) ;; *) echo GUESSED >> "$T/calls" ;; esac
+printf "image: %s\nfile format: qcow2\nvirtual size: 1 MiB (1048576 bytes)\n" "$f"
+while IFS="|" read -r i b k; do
+	[ "$T/work/host$i" = "$f" ] || continue
+	case $b in
+	/* | *:*) echo "backing file: $b" ;;
+	*) echo "backing file: $b (actual path: ${f%/*}/$b)" ;;
+	esac
+	[ -z "$k" ] || echo "backing file format: $k"
+done < "$T/work/layers"
+printf "Format specific information:\n    compat: 1.1\nChild node \047/file\047:\n    filename: %s\n" "$f"'
+}
+probed() { sed -n "s|^qemu-img info -U -f \([a-z0-9]*\) $H|\1 |p" "$T/calls"; } # "FORMAT IMAGE" per probe, in order
+# disk XML: g1's qcow2 disk's <driver> and <source> lines replaced by XML
+disk() {
+	awk -v x="$1" '/type=.qcow2. discard/ { print x; getline; next } 1' "$FX/g1.xml" > "$H/etc/libvirt/qemu/g1.xml"
+}
+D0="<driver name='qemu' type='qcow2'/><source file='/mnt/nvme/vms/g1/disk0.qcow2'/>"
 # snap: each path under the host and the base: its name, mode, size and mtime, and each file's sha256
 snap() {
 	find "$H" "$B" | LC_ALL=C sort | while IFS= read -r p; do
@@ -71,8 +95,8 @@ check 'rc 0' eq "$rc" 0
 check 'nothing on stdout' eq "$(out)" ''
 check 'nothing on stderr' eq "$(err)" ''
 check 'it writes nothing' eq "$(snap)" "$(cat "$T/work/before")"
-check "a disk image's backing chain is asked of qemu-img" \
-	called "qemu-img info -U --backing-chain $H/mnt/nvme/vms/g1/disk0.qcow2"
+check "the qcow2 disk alone is asked of qemu-img, as qcow2: not the raw ISO, the nvram file, the log" \
+	eq "$(grep '^qemu-img' "$T/calls")" "qemu-img info -U -f qcow2 $H/mnt/nvme/vms/g1/disk0.qcow2"
 
 t pf-nvram-dir-blocks
 # 2026-12-13's case: the nvram dir root's 0700, which QEMU run as root never minded
@@ -178,16 +202,150 @@ check 'rc 2' eq "$rc" 2
 check "the vTPM's dir" eq "$(out)" "$(blocks "/var/lib/libvirt/swtpm/$U1" drwx------)"
 
 t pf-backing-chain
-# a qcow2's backing files are opened by qemu too (qemu-img info -U --backing-chain, absolute names): the dirs above
-# them are checked; a relative name is left out
+# a qcow2's backing files are opened by qemu too: the dirs above each are checked, a relative name's too (its actual
+# path). Each layer is asked as the format the one above names, and a raw one, whose content is a guest's, is not
 world
-stub qemu-img 'for a; do :; done; printf "image: %s\nfile format: qcow2\n" "$a"
-case $a in */disk0.qcow2) printf "\nimage: /mnt/nvme/base/debian.qcow2\nfile format: qcow2\n\nimage: rel.qcow2\n" ;; esac'
-mkdir -m 0700 "$H/mnt/nvme/base"
+info '/mnt/nvme/vms/g1/disk0.qcow2|snap/mid.qcow2|qcow2
+/mnt/nvme/vms/g1/snap/mid.qcow2|/mnt/nvme/base/debian.qcow2|qcow2
+/mnt/nvme/base/debian.qcow2|/mnt/nvme/golden/debian.raw|raw
+/mnt/nvme/golden/debian.raw|/mnt/hdd/never/x|qcow2'
+mkdir "$H/mnt/nvme/vms/g1/snap" "$H/mnt/nvme/base" "$H/mnt/nvme/golden" "$H/mnt/hdd/never"
+: > "$H/mnt/nvme/vms/g1/snap/mid.qcow2"
 : > "$H/mnt/nvme/base/debian.qcow2"
+: > "$H/mnt/nvme/golden/debian.raw"
+pf
+check 'all open: rc 0' eq "$rc" 0
+check '...nothing said' eq "$(out)" ''
+check 'one probe per qcow2 layer, none of the raw one' eq "$(probed)" "$(printf 'qcow2 %s\n' \
+	/mnt/nvme/vms/g1/disk0.qcow2 /mnt/nvme/vms/g1/snap/mid.qcow2 /mnt/nvme/base/debian.qcow2)"
+check '...each with its format, one layer a call' not called GUESSED
+chmod 0700 "$H/mnt/nvme/vms/g1/snap" "$H/mnt/nvme/base" "$H/mnt/nvme/golden" "$H/mnt/hdd/never"
 pf
 check 'rc 2' eq "$rc" 2
-check "the backing file's dir" eq "$(out)" "$(blocks /mnt/nvme/base drwx------)"
+check "each backing file's dir, the raw one's too, and nothing of what the raw one holds" eq "$(out)" \
+	"$(blocks /mnt/nvme/base drwx------; blocks /mnt/nvme/golden drwx------; blocks /mnt/nvme/vms/g1/snap drwx------)"
+
+t pf-raw-disk-not-probed
+# a raw image file is its guest's to write, another format's header included: whatever it holds, it is not opened, so
+# that no guest names a path of the host's (a FAIL telling the operator to open /root), hangs the check (a FIFO) or
+# makes root connect somewhere (a network name). qemu-img here is one that follows what it finds
+world
+mkdir -m 0700 "$H/root"
+: > "$H/root/x"
+mkfifo "$H/mnt/fifo"
+mv "$H/mnt/nvme/vms/g1/disk0.qcow2" "$H/mnt/nvme/vms/g1/disk0.raw"
+stub qemu-img 'for f; do :; done
+printf "image: %s\nfile format: qcow2\n" "$f"
+b=$(cat "$f")
+echo "backing file: $b"
+case $b in nbd:*) echo "connect $b" >> "$T/calls" ;; esac
+printf "\nimage: %s\n" "$b"
+[ ! -p "$T/work/host$b" ] || cat "$T/work/host$b"'
+for d in "<driver name='qemu' type='raw'/>" "<driver name='qemu'/>" ''; do
+	disk "$d<source file='/mnt/nvme/vms/g1/disk0.raw'/>"
+	for b in /root/x nbd:192.0.2.1:10809 /mnt/fifo; do
+		echo "$b" > "$H/mnt/nvme/vms/g1/disk0.raw"
+		pf
+		check "[$d] naming $b: rc 0" eq "$rc" 0
+		check '...nothing said' eq "$(out)" ''
+		check '...qemu-img not run, no connection' not called_like '^qemu-img\|^connect'
+	done
+done
+rm "$H/mnt/fifo"
+
+t pf-chain-ends
+# a chain is followed no further than what may be opened: a regular file whose format is named, by an absolute path
+world
+mkdir "$H/mnt/nvme/base"
+: > "$H/mnt/nvme/base/b"
+mkfifo "$H/mnt/nvme/base/fifo"
+for l in '/mnt/nvme/base/b|' '/mnt/nvme/base/b|raw' '/mnt/nvme/base/b|vmdk' '/mnt/nvme/base/b|nbd' \
+	'/mnt/nvme/base/fifo|qcow2' '/mnt/nvme/base|qcow2' '/mnt/nvme/base/none|qcow2' 'nbd:192.0.2.1:10809|qcow2' \
+	'json:{"driver":"nbd","host":"192.0.2.1"}|qcow2'; do
+	: > "$T/calls"
+	info "/mnt/nvme/vms/g1/disk0.qcow2|$l"
+	pf
+	check "[$l]: rc 0" eq "$rc" 0
+	check '...nothing said' eq "$(out)" ''
+	check '...the disk alone is opened' eq "$(probed)" 'qcow2 /mnt/nvme/vms/g1/disk0.qcow2'
+done
+chmod 0700 "$H/mnt/nvme/base"
+for l in '/mnt/nvme/base/b|' '/mnt/nvme/base/fifo|qcow2'; do
+	info "/mnt/nvme/vms/g1/disk0.qcow2|$l"
+	pf
+	check "[$l]: its dir is judged all the same" eq "$(out)" "$(blocks /mnt/nvme/base drwx------)"
+done
+chmod 0755 "$H/mnt/nvme/base"
+info '/mnt/nvme/vms/g1/disk0.qcow2|/mnt/nvme/base/b|qcow2
+/mnt/nvme/base/b|/mnt/nvme/vms/g1/disk0.qcow2|qcow2'
+pf
+check 'a loop ends: rc 0' eq "$rc" 0
+check '...nothing said' eq "$(out)" ''
+
+t pf-backing-store-in-definition
+# a definition that says what is under an image (<backingStore>, an empty one: nothing) is believed, as libvirt does,
+# and the image's header not asked; the last layer it gives is asked, as the format it gives. A mirror's is its own
+world
+mkdir "$H/mnt/nvme/base" "$H/mnt/hdd/never"
+for f in a b m; do : > "$H/mnt/nvme/base/$f"; done
+info '/mnt/nvme/vms/g1/disk0.qcow2|/mnt/hdd/never/x|qcow2'
+disk "$D0
+      <backingStore/>"
+pf
+check 'an empty one: rc 0' eq "$rc" 0
+check '...nothing said, nothing opened' eq "$(out)$(probed)" ''
+disk "$D0
+      <backingStore type='file'>
+        <format type='qcow2'/>
+        <source file='/mnt/nvme/base/a'/>
+        <backingStore type='file'>
+          <format type='raw'/>
+          <source file='/mnt/nvme/base/b'/>
+          <backingStore/>
+        </backingStore>
+      </backingStore>"
+pf
+check 'a whole chain: nothing opened' eq "$(out)$(probed)" ''
+disk "$D0
+      <backingStore type='file'>
+        <format type='qcow2'/>
+        <source file='/mnt/nvme/base/a'/>
+      </backingStore>"
+pf
+check 'a chain left open: its last layer alone' eq "$(out)$(probed)" 'qcow2 /mnt/nvme/base/a'
+: > "$T/calls"
+disk "<driver name='qemu' type='raw'/>
+      <source file='/mnt/nvme/base/b'/>
+      <mirror type='file' job='copy'>
+        <format type='qcow2'/>
+        <source file='/mnt/nvme/base/m'/>
+      </mirror>"
+pf
+check "a raw disk's qcow2 mirror: the mirror alone" eq "$(out)$(probed)" 'qcow2 /mnt/nvme/base/m'
+: > "$T/calls"
+disk "$D0
+      <mirror type='file' job='copy'>
+        <format type='raw'/>
+        <source file='/mnt/nvme/base/m'/>
+      </mirror>"
+pf
+check "a qcow2 disk's raw mirror: the disk alone" eq "$(out)$(probed)" 'qcow2 /mnt/nvme/vms/g1/disk0.qcow2'
+
+t pf-probe-bounded
+# a qemu-img that does not end is stopped: a WARN that the files under that image were not checked, and the rest judged
+world
+stub qemu-img 'exec "$SLEEP_BIN" 60'
+export SLEEP_BIN
+PF_PROBE_SECS=1
+export PF_PROBE_SECS
+pf
+check 'rc 0' eq "$rc" 0
+check 'one WARN line' eq "$(out)" \
+	"preflight: WARN R187: g1: $H/mnt/nvme/vms/g1/disk0.qcow2: qemu-img did not end in 1 s: the files under it are not checked"
+chmod 0700 "$H/mnt/hdd"
+pf
+check 'the dirs are judged all the same: rc 2' eq "$rc" 2
+check '...said' eq "$(out | grep FAIL)" "$(blocks /mnt/hdd drwx------)"
 
 t pf-absent-path-warns
 # a zvol of an encrypted dataset not unlocked: neither it nor its parent exists, so nothing can be checked: a WARN,
