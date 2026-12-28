@@ -120,6 +120,14 @@ build
 check "an untracked file is refused" not [ "$(rc)" = 0 ]
 check "no tag pushed" [ -z "$(remote_tags)" ]
 
+# README section 4 writes it into the checkout; it holds the host's private keys
+t stick-image-in-the-checkout
+mkrepo
+echo x > "$W/stick.img"
+build
+check "a stick.img left in the checkout does not refuse the build" [ "$(rc)" = 0 ]
+check "and git ignores it" [ -z "$(git -C "$W" status --porcelain)" ]
+
 t dirty-staged
 mkrepo
 echo y > "$W/rootfs/etc/motd"

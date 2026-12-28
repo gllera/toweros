@@ -2,6 +2,8 @@
 # ignored (design §1, [E34]).
 /out/
 /cache/
+# the stick image README section 4 makes here: it holds the host's private keys
+/stick.img
 # Python's bytecode of the dev tools and their cases (tools/tw caches its own outside the tree; a bare `python3 -m
 # unittest` writes it here). A fork ignores its own dirs' in a .gitignore of each.
 /tools/towerdev/__pycache__/
