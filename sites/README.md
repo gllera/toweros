@@ -575,6 +575,11 @@ service's is a lowercase letter or digit, then lowercase letters, digits, `.`, `
 a glob character included, is refused (`bad name 'NAME'`): names are words, never patterns, so a layer is the same bytes
 from any working directory. In `[module NAME]` of `system.conf` the option is a key with that name.
 
+The user a package of `[packages]` makes may have another uid in the next base: Alpine gives most of them the next free
+one in install order, so one more package, upstream's or yours, moves those after it, and the files on a `[dataset]` keep
+the old number. A service that keeps state therefore runs as an account of its module's own, which its `render.sh` makes
+with a fixed uid and gid, 500 to 999, that no other account has, as `modules/beszel/render.sh` does with 870.
+
 ### Order of work
 
 Before any module is applied, every enabled module's packages must be in the base, or the build is refused. Every
