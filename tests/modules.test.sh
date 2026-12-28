@@ -1171,7 +1171,8 @@ done
 # samba, nfs, beszel, smartd, syslog-remote, vm-backup (modules/), applied with an example site's options (R171): the active
 # lines the image had before they were modules.
 t upstream
-UM=$ROOT/modules
+UM=$T/um
+fx_modules "$UM"
 EP=1760000000
 KEYPUB='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFullSiteKeyOneFullSiteKeyOneFullSiteKeyOneF'
 D1='/dev/disk/by-id/ata-EXAMPLE_DISK_SERIAL1 -d removable -n standby,48,q -s L/../10/./02'

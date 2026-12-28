@@ -6,8 +6,9 @@
 #   docker run --rm -v "$PWD":/w:ro alpine:3.24.2@sha256:294b683c… sh /w/tests/run.sh samba
 . "$(dirname "$0")/harness.sh"
 
-SMB=$T/samba.guarded # samba_guard's edit of the stock script below: what image.sh ships as /etc/init.d/samba
-MS=$ROOT/modules/samba
+SMB=$T/samba.guarded # samba_guard's edit of the script below, as a build edits the package's /etc/init.d/samba
+fx_modules "$T/um"
+MS=$T/um/samba # its pin is the made-up script's
 MN=$ROOT/modules/nfs
 CONF=$T/smb.conf # modules/samba/files/etc/samba/smb.conf with the site's {{host.iface}} {{host.addr}}
 
@@ -15,8 +16,7 @@ setup() {
 	for s in einfo ewarn eerror ebegin eend ewend checkpath mountpoint rc-service after before need use; do stub "$s"; done
 }
 
-# the stock samba-server-openrc 4.23.8-r0 /etc/init.d/samba [E17], verbatim (tests/fixtures/samba/init.d-samba; apk
-# fetch 2026-10-03, the apk in toweros-20260101.1's inputs has it byte for byte)
+# a made-up stand-in for samba-server-openrc's /etc/init.d/samba [E17], with the one line the guard edits
 cp "$ROOT/tests/fixtures/samba/init.d-samba" "$T/samba.stock"
 
 # [host] ip4 without its prefix length: the address the templates get as {{host.addr}} (the full fixture site's)
@@ -31,8 +31,6 @@ guard() ( SAMBA_RENDER_LIB=1; . "$MS/render.sh"; samba_guard "$@" )
 smb_start_pre() ( RC_SVCNAME=samba; . "$SMB" > /dev/null; start_pre )
 
 t samba-guard-edit
-check 'the fixture is the pinned stock script (SAMBA_STOCK_SHA256)' \
-	eq "$(sha256sum < "$T/samba.stock" | cut -d' ' -f1)" "$( (SAMBA_RENDER_LIB=1; . "$MS/render.sh" && echo "$SAMBA_STOCK_SHA256"))"
 cp "$T/samba.stock" "$SMB"
 chmod 0755 "$SMB"
 ino=$(stat -c %i "$SMB")

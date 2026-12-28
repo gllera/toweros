@@ -4,9 +4,9 @@
 # 0:0 and the modules chroot.
 # shellcheck shell=sh disable=SC2034,SC2154,SC2015
 
-# mkbase DIR: a chroot-able copy of rootfs/, the repo's modules/ as the base's upstream modules, a UTC
-# zoneinfo (a suite adds its own zones through base_extra DIR, when it defines one), the samba fixture script (the
-# pinned stock one) and fx_base_files
+# mkbase DIR: a chroot-able copy of rootfs/, the repo's modules/ as the base's upstream modules (fx_modules), a UTC
+# zoneinfo (a suite adds its own zones through base_extra DIR, when it defines one), the made-up samba init script
+# fx_modules pins and fx_base_files
 mkbase() {
 	rm -rf "${1:?}"
 	fx_busybox_root "$1" || return 1
@@ -23,7 +23,7 @@ mkbase() {
 	fx_smartd "$1" || return 1
 	mkdir -p "$1/usr/share/zoneinfo" "$1/usr/share/toweros" "$1/etc/init.d"
 	echo utc > "$1/usr/share/zoneinfo/UTC"
-	cp -a "$ROOT/modules" "$1/usr/share/toweros/modules"
+	fx_modules "$1/usr/share/toweros/modules" || return 1
 	cp "$ROOT/tests/fixtures/samba/init.d-samba" "$1/etc/init.d/samba"
 	chmod 0755 "$1/etc/init.d/samba"
 	# what the packages and image.sh make that the base's policy reads (layer-checks.sh's base_*)
@@ -37,7 +37,7 @@ build_site() {
 	mkbase "$2" || return 1
 	sc_parse "$1" > "$2.recs" || return 1
 	render_sections "$2.recs" "$2" || return 1
-	mod_resolve "$2.recs" "$ROOT/modules $W/nosite" > "$2.mods" || return 1
+	mod_resolve "$2.recs" "$2/usr/share/toweros/modules $W/nosite" > "$2.mods" || return 1
 	while IFS="$TAB" read -r _n _d; do
 		[ -n "$_n" ] || continue
 		mod_apply "$2.recs" "$_n" "$_d" "$2" 1700000000 || return 1

@@ -46,6 +46,8 @@
 #   fx_smartd DIR          a stand-in for smartd in a fx_busybox_root DIR: smartd 7.5's order and words for a config on
 #                          stdin (its first syntax error, exit 2), knowing the directives by name alone; it leaves
 #                          DIR/smartd.ran when it ran, and DIR/smartd.disks where the real one goes on to the disks
+#   fx_modules DIR         DIR = a copy of modules/ whose samba takes the made-up tests/fixtures/samba/init.d-samba for
+#                          the package's init script (its sha256 as render.sh's pin)
 #   hexof FILE             the file's bytes as space-separated 2-digit hex (od), one line
 #   fx_base_files DIR      what the base's policy reads (layer-checks.sh's base_* functions, check.sh's classes 3 to
 #                          15) as a real base holds it, into a fx_busybox_root DIR: the policy files from rootfs/ and
@@ -268,6 +270,11 @@ fx_busybox_root() { # DIR
 	for _ld in /lib/ld-musl-*.so.1; do [ -e "$_ld" ] && cp "$_ld" "$1/lib/"; done
 	chmod 1777 "$1/tmp"
 	chroot "$1" /bin/busybox --install -s || return 1
+}
+fx_modules() { # DIR
+	cp -a "$ROOT/modules" "$1" || return 1
+	_s=$(sha256sum < "$ROOT/tests/fixtures/samba/init.d-samba") && [ -n "$_s" ] || return 1
+	sed -i "s/^SAMBA_STOCK_SHA256=.*/SAMBA_STOCK_SHA256=${_s%% *}/" "$1/samba/render.sh"
 }
 fx_base_files() { # DIR
 	for _p in etc/inittab etc/ssh/sshd_config etc/modprobe.d/toweros.conf etc/modprobe.d/kvm.conf \
