@@ -447,8 +447,8 @@ again, and restore or make again each dataset that was under it. After an older 
 
 `zfs rollback` to a disk's newest `bk-` snapshot does no harm to its replica. Further back it needs `-r`, which destroys
 the newer snapshots on the disk but not on the replica. From then on the replica takes nothing: every night fails with
-`recv rc 1` in `/var/log/toweros/vm-backup`. If the disk has no `bk-` snapshot left, that log gets no line at all, and
-the refusal is in `/var/log/messages`. A disk restored from an older night fails the same way.
+`recv rc 1` in `/var/log/toweros/vm-backup`, and `/var/log/messages` says why. If the disk has no `bk-` snapshot left,
+the first log gets no line at all, only the second a refusal. A disk restored from an older night fails the same way.
 
 Set the replica aside, and the next night makes a whole new one:
 
@@ -466,12 +466,47 @@ zfs destroy -rnv hdd/backups/vms/guest-a/disk0-old
 If you can lose all that, `zfs destroy -r hdd/backups/vms/guest-a/disk0-old`.
 
 If `hdd` has no room for both, or other replicas are under this one, roll the replica back instead, to the newest `bk-`
-snapshot the disk still has (with none left, only the rename works). The replica's later nights are then lost:
+snapshot the disk still has (with none left, only the rename works: see [the next
+part](#a-replica-with-others-under-it)). The replica's later nights are then lost:
 
 ```sh
 zfs list -t snapshot -s createtxg -o name nvme/vms/guest-a/disk0
 zfs rollback -r hdd/backups/vms/guest-a/disk0@bk-<stamp>
 ```
+
+### A replica with others under it
+
+The replica of an image file's dataset, here `hdd/backups/vms/guest-b`, can have other disks' replicas under it. A
+`zfs rename` takes them along, so to set it aside takes the steps below. `/var/log/messages` asks for them after a
+rollback, and also when that replica was refused from its first night on (`exists with no bk- snapshot in common`): a
+replica under it ran first and made the dataset, empty, and it takes no stream since. The replicas under it are good,
+and keep their nights.
+
+1. List what is under it:
+
+   ```sh
+   zfs list -r -d 1 -t filesystem,volume -o name hdd/backups/vms/guest-b
+   ```
+
+2. Set it aside, make the new one by hand, before the next night, and move each dataset of the list back under it:
+
+   ```sh
+   zfs rename hdd/backups/vms/guest-b hdd/backups/vms/guest-b-old
+   tower-vm-backup nvme/vms/guest-b hdd/backups/vms/guest-b
+   zfs rename hdd/backups/vms/guest-b-old/data hdd/backups/vms/guest-b/data    # each of them
+   ```
+
+   If `tower-vm-backup` fails, for want of room for example, take the first rename back:
+   `zfs rename hdd/backups/vms/guest-b-old hdd/backups/vms/guest-b`.
+
+3. See what would go with the old one, which must be itself and its own snapshots, nothing else. If it was refused from
+   its first night on, `ls -A /mnt/hdd/backups/vms/guest-b-old` must show no file of yours either:
+
+   ```sh
+   zfs destroy -rnv hdd/backups/vms/guest-b-old
+   ```
+
+   If you can lose all that, `zfs destroy -r hdd/backups/vms/guest-b-old`.
 
 ### A lost nvme pool
 

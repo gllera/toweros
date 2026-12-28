@@ -6,7 +6,9 @@
 # even once it is destroyed); list -t snapshot prints them as they were made with -s createtxg, else in no promised
 # order (here by name); send prints one line, recv reads it and records the snapshot. As zfs does, snapshot and recv
 # refuse a name the dataset has, send -i a base it has not, recv an incremental onto any content but its base's (DST's
-# latest) and a full stream onto a dataset that exists; each case breaks one thing. Knobs in $T/stub: send.rc (send
+# latest) and a full stream onto a dataset that exists; each case breaks one thing. A dataset with enc.<name> is
+# encrypted, its key not loaded: as measured on ZFS 2.4.5, nothing is created and no plain stream received under it but
+# with -o encryption=off, which a raw stream and an incremental refuse. Knobs in $T/stub: send.rc (send
 # fails before its stream), send.big (send's stream goes on for 4 MiB, more than a pipe holds, as a real one: a recv
 # that stops reading kills it with SIGPIPE), send.endrc (send's status after its whole stream), recv.rc (recv fails
 # once it read the first line).
@@ -21,28 +23,35 @@ for a; do n=$a; done
 case $1 in
 get) case " $* " in
 	*" written "*) echo 4096 ;;
+	*" encryption "*) if [ -f "$Z/enc.$(enc "$n")" ]; then echo aes-256-gcm; else echo off; fi ;;
 	*) [ -f "$Z/ds.$(enc "$n")" ] || exit 1; cat "$Z/type.$(enc "$n")" 2> /dev/null || echo filesystem ;;
 	esac ;;
 list) [ -f "$Z/ds.$(enc "$n")" ] || exit 1
 	case " $* " in
 	*" -t snapshot "*) o=sort; case " $* " in *" -s createtxg "*) o=cat ;; esac
 		$o "$Z/snaps.$(enc "$n")" 2> /dev/null | sed "s|^|$n@|" ;;
+	*" -r "*) for f in "$Z/ds.$(enc "$n")" "$Z/ds.$(enc "$n")"_*; do [ ! -f "$f" ] || echo "${f##*/ds.}"; done ;;
 	*) echo "$n" ;;
 	esac ;;
 snapshot) rc=$(cat "$T/stub/snapshot.rc" 2> /dev/null || echo 0); [ "$rc" = 0 ] || exit "$rc"
 	f=$Z/snaps.$(enc "${2%@*}"); ! grep -qxF "${2#*@}" "$f" 2> /dev/null || exit 1; echo "${2#*@}" >> "$f" ;;
 destroy) f=$Z/snaps.$(enc "${2%@*}"); grep -vxF "${2#*@}" "$f" > "$f.n"; mv "$f.n" "$f" ;;
-create) : > "$Z/ds.$(enc "$n")" ;;
+create) [ -f "$Z/ds.$(enc "${n%/*}")" ] && [ ! -f "$Z/ds.$(enc "$n")" ] || exit 1
+	[ ! -f "$Z/enc.$(enc "${n%/*}")" ] || case " $* " in *" -o encryption=off "*) ;; *) exit 1 ;; esac
+	: > "$Z/ds.$(enc "$n")" ;;
 send) rc=$(cat "$T/stub/send.rc" 2> /dev/null || echo 0); [ "$rc" = 0 ] || exit "$rc"; b=-
 	[ "$3" != -i ] || { b=${4#@}; grep -qxF "$b" "$Z/snaps.$(enc "${n%@*}")" || exit 1; }
-	echo "STREAM $b $n"
+	if [ -f "$Z/enc.$(enc "${n%@*}")" ]; then echo "STREAM $b raw $n"; else echo "STREAM $b plain $n"; fi
 	[ ! -f "$T/stub/send.big" ] || exec dd if=/dev/zero bs=65536 count=64 2> /dev/null
 	exit "$(cat "$T/stub/send.endrc" 2> /dev/null || echo 0)" ;;
-recv) read -r _ b s; rc=$(cat "$T/stub/recv.rc" 2> /dev/null || echo 0)
+recv) read -r _ b k s; rc=$(cat "$T/stub/recv.rc" 2> /dev/null || echo 0)
 	[ "$rc" = 0 ] && [ -n "$s" ] || exit 1
 	d=$(enc "$n") s=${s#*@}; ! grep -qxF "$s" "$Z/snaps.$d" 2> /dev/null || exit 1
-	if [ "$b" = - ]; then [ ! -f "$Z/ds.$d" ] || exit 1
-	else grep -qxF "$b" "$Z/snaps.$d" && [ "$(cat "$Z/head.$d")" = "$b" ] || exit 1; fi
+	e=; case " $* " in *" -o encryption=off "*) e=1 ;; esac
+	if [ "$b" = - ]; then [ ! -f "$Z/ds.$d" ] && [ -f "$Z/ds.$(enc "${n%/*}")" ] || exit 1
+		if [ "$k" = raw ]; then [ -z "$e" ] || exit 1; : > "$Z/enc.$d"
+		else [ -n "$e" ] || [ ! -f "$Z/enc.$(enc "${n%/*}")" ] || exit 1; fi
+	else [ -z "$e" ] && grep -qxF "$b" "$Z/snaps.$d" && [ "$(cat "$Z/head.$d")" = "$b" ] || exit 1; fi
 	: > "$Z/ds.$d"; echo "$s" >> "$Z/snaps.$d"; echo "$s" > "$Z/head.$d" ;;
 *) exit 1 ;;
 esac'
@@ -61,6 +70,12 @@ dst() { # dst SNAP…: DST exists with those snapshots, its content the last bk-
 	: > "$T/zfs/ds.$D"
 	for _s; do echo "$_s" >> "$T/zfs/snaps.$D"; case $_s in bk-*) echo "$_s" > "$T/zfs/head.$D" ;; esac; done
 }
+src() { # src NAME volume|filesystem [encrypted]: one more source
+	_e=$(printf %s "$1" | tr / _)
+	echo "$2" > "$T/zfs/type.$_e"
+	: > "$T/zfs/ds.$_e"
+	[ -z "${3:-}" ] || : > "$T/zfs/enc.$_e"
+}
 run() { TW_BK_STAMP=${STAMP-20261016-013000} sh "$SUT" "$@" > "$T/out" 2> "$T/err"; rc=$?; }
 nights() { # nights STAMP…: a run at each stamp, all of them ok
 	for _s; do
@@ -77,7 +92,7 @@ world
 run $SRC $DST
 check 'exit 0' eq "$rc" 0
 check 'the snapshot' called "zfs snapshot $SRC@$NEW"
-check 'DST parent created' called "zfs create -p ${DST%/*}"
+check 'DST parent created' called "zfs create ${DST%/*}"
 check 'a full raw stream' called "zfs send -w $SRC@$NEW"
 check 'received read-only, no device' called "zfs recv -u -o readonly=on -o volmode=none $DST"
 check 'DST has the snapshot' eq "$(snaps $D)" "$NEW "
@@ -156,10 +171,52 @@ dst bk-20261010-013000
 run $SRC $DST
 check 'exit 2' eq "$rc" 2
 check 'says why' grep -q 'no bk- snapshot in common' "$T/err"
+check 'the way out, nothing being under DST' grep -q 'zfs rename it aside for a full send (docs/operations\.md, "After a rollback")' "$T/err"
 check 'nothing written' not called_like '^zfs \(snapshot\|send\|recv\|create\|destroy\)'
 check 'no result line' no_result
 check 'one kmsg line (R164)' logged "toweros-vm-backup: $SRC → $DST refused: $DST exists with no bk- snapshot in common"
 check 'only one' eq "$(wc -l < "$TW_KMSG")" 1
+
+# a filesystem and what is under it, each with its own replica: line NAME… runs them in that order, as a cron line does
+line() { # line STAMP NAME…: each NAME's replica, nvme/vms/NAME -> hdd/backups/vms/NAME; "NAME:rc" of every one that failed
+	_st=$1; shift
+	for _d; do STAMP=$_st run "nvme/vms/$_d" "hdd/backups/vms/$_d"; [ "$rc" = 0 ] || printf '%s:%s ' "$_d" "$rc"; done
+}
+t under-a-filesystems-replica
+world
+src nvme/vms/b filesystem; src nvme/vms/b/data volume; src nvme/vms/b/enc volume encrypted; src nvme/vms/b/deep/x volume
+check 'the first night: all four' eq "$(line 20261016-013000 b b/data b/enc b/deep/x)" ''
+check 'a dataset missing between is made, never mounted' called 'zfs create -o canmount=off hdd/backups/vms/b/deep'
+check 'no encryption asked for under a plain one' not called_like 'encryption=off'
+check 'the second night: all four' eq "$(line 20261017-013000 b b/data b/enc b/deep/x)" ''
+check '... incremental' called 'zfs send -w -i @bk-20261016-013000 nvme/vms/b@bk-20261017-013000'
+
+t under-an-encrypted-filesystems-replica # its key is not here: what is not encrypted on SRC cannot take it
+world
+src nvme/vms/b filesystem encrypted; src nvme/vms/b/data volume; src nvme/vms/b/enc volume encrypted
+src nvme/vms/b/deep/x volume; src nvme/vms/b/dark/y volume encrypted
+check 'the first night: all five' eq "$(line 20261016-013000 b b/data b/enc b/deep/x b/dark/y)" ''
+check 'a plain source stays plain' called 'zfs recv -u -o readonly=on -o volmode=none -o encryption=off hdd/backups/vms/b/data'
+check 'an encrypted one goes raw' called 'zfs recv -u -o readonly=on -o volmode=none hdd/backups/vms/b/enc'
+check 'a dataset missing between' called 'zfs create -o canmount=off -o encryption=off hdd/backups/vms/b/deep'
+check 'the second night: all five' eq "$(line 20261017-013000 b b/data b/enc b/deep/x b/dark/y)" ''
+
+t under-a-locked-dataset # an encrypted dataset of the admin's own: nothing goes there in the clear
+world
+: > "$T/zfs/enc.hdd_backups_vms"
+run $SRC hdd/backups/vms/vm1
+check 'exit 1' eq "$rc" 1
+check 'not in the clear' not called_like 'encryption=off'
+
+t made-for-the-replicas-under-it # the filesystem's replica came after: its DST is a plain dataset, and no stream fits
+world
+src nvme/vms/b filesystem; src nvme/vms/b/data volume
+check 'refused, the first night' eq "$(line 20261016-013000 b/data b)" 'b:2 '
+check 'the way out' grep -q 'zfs rename it aside, run this command by hand, then zfs rename each dataset under the old one back under the new' "$T/err"
+check '... in the log too' logged 'toweros-vm-backup: nvme/vms/b → hdd/backups/vms/b refused: .* back under the new (docs/operations\.md, '
+check 'the one under it runs on' eq "$(line 20261017-013000 b/data b)" 'b:2 '
+check '... both nights' eq "$(snaps hdd_backups_vms_b_data)" 'bk-20261016-013000 bk-20261017-013000 '
+check 'nothing destroyed or forced' not called_like '^zfs \(destroy\|recv .*-F\|rename\|rollback\)'
 
 t filesystem-source # a VM whose disk is an image file on a filesystem: the same stream; its replica never mounts by itself
 world bk-20261015-013000
@@ -231,6 +288,18 @@ check 'exit 1' eq "$rc" 1
 check 'the new snapshot is undone' called "zfs destroy $SRC@$NEW"
 check 'result fail recv' res " fail $SRC $NEW full written=0 secs=[0-9]* recv rc 1 (send rc 0)$"
 
+t source-rolled-back # zfs rollback -r, or an older night restored: DST has nights that SRC lost
+world bk-20261013-013000
+dst bk-20261013-013000 bk-20261014-013000 bk-20261015-013000
+run $SRC $DST
+check 'exit 1' eq "$rc" 1
+check 'the result line as ever' res " fail $SRC $NEW incr:bk-20261013-013000 written=0 secs=[0-9]* recv rc 1 (send rc [0-9]*)$"
+check 'the log names the cause' logged "$SRC → $DST failed: recv rc 1 (send rc [0-9]*): $DST has nights after bk-20261013-013000, the newest $SRC has"
+check '... and the way out' logged 'zfs rename it aside for a full send (docs/operations\.md, "After a rollback") (see '
+check 'one record' eq "$(wc -l < "$TW_KMSG")" 1
+check 'DST as before' eq "$(snaps $D)" 'bk-20261013-013000 bk-20261014-013000 bk-20261015-013000 '
+check 'nothing forced' not called_like '^zfs \(recv .*-F\|rename\|rollback\)'
+
 t recv-dies-early # DST diverged or full: recv stops at once and the send dies of SIGPIPE; the record names recv
 world bk-20261015-013000
 dst bk-20261015-013000
@@ -241,7 +310,7 @@ check 'the new snapshot is undone' called "zfs destroy $SRC@$NEW"
 check 'DST as before' eq "$(snaps $D)" "bk-20261015-013000 "
 check 'result fail recv, the send'"'"'s rc after it' \
 	res " fail $SRC $NEW incr:bk-20261015-013000 written=0 secs=[0-9]* recv rc 1 (send rc [1-9][0-9]*)$"
-check 'logged as recv' logged "toweros-vm-backup: $SRC → $DST failed: recv rc 1 (send rc [1-9][0-9]*)"
+check 'logged as recv, no cause made up' logged "toweros-vm-backup: $SRC → $DST failed: recv rc 1 (send rc [1-9][0-9]*) (see "
 
 t send-fails-after-dst-received # DST has the new snapshot: SRC keeps it, the next run's common base
 world bk-20261015-013000

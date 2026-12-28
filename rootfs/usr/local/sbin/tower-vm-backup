@@ -5,9 +5,12 @@
 # It does:
 #   1. zfs snapshot SRC@bk-<UTC yyyymmdd-HHMMSS>;
 #   2. zfs send -w SRC@new, incremental from the newest bk- snapshot SRC and DST both have, full when DST is absent
-#      (its parent is created), into zfs recv -u -o readonly=on DST, with -o volmode=none for a zvol (no device) or
-#      -o canmount=noauto for a filesystem (mounted only by hand). Raw: an encrypted dataset travels as its
-#      ciphertext, its key need not be loaded, and DST stays locked under the same key;
+#      (its missing parents are created), into zfs recv -u -o readonly=on DST, with -o volmode=none for a zvol (no
+#      device) or -o canmount=noauto for a filesystem (mounted only by hand). Raw: an encrypted dataset travels as its
+#      ciphertext, its key need not be loaded, and DST stays locked under the same key. Under a filesystem's replica
+#      (R213) a missing parent is made canmount=off: a dataset mounted there keeps the replica, once mounted by hand,
+#      from being unmounted. Under an encrypted one, whose key is not loaded, that parent and the replica of an
+#      unencrypted SRC are made encryption=off: they would need the key;
 #   3. prune: SRC keeps its newest TW_BK_KEEP_SRC bk- snapshots, DST its newest TW_BK_KEEP_DST. Snapshots not
 #      named bk-* are never touched, and the newest (the next run's base) is always kept.
 # Newest is by the pool's order (createtxg: SRC's as they were made, DST's as they were received), never by the stamp,
@@ -16,14 +19,16 @@
 # Refuses, exit 2, nothing written but one tw_log record (R164; usage logs none): usage; another run holds
 # $TW_RUN/toweros/vm-backup.lock; SRC is not a volume or a filesystem; DST's pool is not imported; no free stamp in
 # those 10 s; DST exists with no bk- snapshot in common with SRC (no base: `zfs rename` DST aside and the next run
-# sends a full stream). Fails, exit 1, when the snapshot, the stream or the receive fails: DST is as it was (a receive
-# is atomic) and the new snapshot is destroyed on SRC, unless DST did receive it (a send that failed after its whole
-# stream): then both keep it, the next run's base.
+# sends a full stream). A DST that an earlier run made, as the parent of its own, is refused so too: a filesystem's
+# replica runs before the replicas under it (modules/vm-backup's render.sh orders them). Fails, exit 1, when the
+# snapshot, the stream or the receive fails: DST is as it was (a receive is atomic) and the new snapshot is destroyed on
+# SRC, unless DST did receive it (a send that failed after its whole stream): then both keep it, the next run's base.
 # Result: one line `<epoch> ok|fail <src> <snap> full|incr:<base> written=<bytes> secs=<n>[ <detail>]` appended to
 # /var/log/toweros/vm-backup when /var/log is the nvme/sys/log dataset, else to /run/toweros/vm-backup; a fail's
 # detail is `snapshot`, `recv rc R (send rc S)` or `send rc S` (a receive that stops early kills the send with SIGPIPE,
 # so a failed receive is named first), and a fail is also one tw_log record. tower-health reports each source's newest
-# line (vm_backup), which the monitor judges (R164).
+# line (vm_backup), which the monitor judges (R164). When the receive failed and DST has nights after the base (SRC was
+# rolled back, or restored from an older night), the tw_log record says so, and the way out (R213).
 # Environment: TW_BK_KEEP_SRC [3], TW_BK_KEEP_DST [30] (each at least 1), TW_BK_STAMP [date -u +%Y%m%d-%H%M%S].
 # shellcheck source=SCRIPTDIR/../../lib/toweros/lib.sh
 . "${TW_LIB:-/usr/lib/toweros/lib.sh}"
@@ -55,6 +60,13 @@ bk_list() { # bk_list DATASET: its bk- snapshot names, in the order the pool mad
 	zfs list -H -o name -t snapshot -s createtxg "$1" 2> /dev/null | sed -n 's/^.*@\(bk-[0-9]\{8\}-[0-9]\{6\}\)$/\1/p'
 }
 exists() { zfs list -H -o name "$1" > /dev/null 2>&1; }
+aside() { # the way out for a DST that takes no stream; a rename takes the datasets under it, other replicas, along
+	if [ "$(zfs list -H -o name -t filesystem,volume -r -d 1 "$dst" 2> /dev/null | grep -c .)" -gt 1 ]; then
+		echo 'zfs rename it aside, run this command by hand, then zfs rename each dataset under the old one back under the new (docs/operations.md, "A replica with others under it")'
+	else
+		echo 'zfs rename it aside for a full send (docs/operations.md, "After a rollback")'
+	fi
+}
 
 src_snaps=$(bk_list "$src") dst_snaps=$(bk_list "$dst")
 # a stamp given before (the clock was ahead, or went back) would make two snapshots pass for one common base
@@ -64,21 +76,35 @@ while new=bk-${TW_BK_STAMP:-$(date -u +%Y%m%d-%H%M%S)}; printf '%s\n' "$src_snap
 	n=$((n + 1))
 	sleep 1
 done
-base=
+base= off= why=
 if exists "$dst"; then
 	for s in $src_snaps; do printf '%s\n' "$dst_snaps" | grep -qxF "$s" && base=$s; done
-	[ -n "$base" ] || refuse "$dst exists with no bk- snapshot in common with $src: zfs rename it aside for a full send"
+	[ -n "$base" ] || refuse "$dst exists with no bk- snapshot in common with $src: $(aside)"
 	mode=incr:$base
 else
 	mode=full
-	exists "${dst%/*}" || zfs create -p "${dst%/*}" || refuse "cannot create ${dst%/*}"
+	up=${dst%/*} opts= # up: the nearest dataset above DST that exists, at worst its pool
+	while [ "$up" != "${up%/*}" ] && ! exists "$up"; do up=${up%/*}; done
+	if [ -n "$(bk_list "$up")" ]; then # a replica
+		opts='-o canmount=off'
+		if [ "$(zfs get -H -o value encryption "$up")" != off ]; then
+			opts="$opts -o encryption=off"
+			[ "$(zfs get -H -o value encryption "$src")" != off ] || off=1
+		fi
+	fi
+	while [ "$up" != "${dst%/*}" ]; do
+		p=${dst#"$up/"}
+		up=$up/${p%%/*}
+		# shellcheck disable=SC2086 # opts is words
+		zfs create $opts "$up" || refuse "cannot create $up"
+	done
 fi
 
 # the result
 result() { # result ok|fail SNAP WRITTEN SECS [DETAIL]
 	out=$(tw_record_file vm-backup)
 	echo "$(date +%s) $1 $src $2 $mode written=$3 secs=$4${5:+ $5}" >> "$out"
-	[ "$1" = ok ] || tw_log "$TW_TAG" "$src → $dst failed: ${5:-?} (see $out)"
+	[ "$1" = ok ] || tw_log "$TW_TAG" "$src → $dst failed: ${5:-?}${why:+: $why} (see $out)"
 }
 
 t0=$(date +%s)
@@ -91,10 +117,14 @@ zfs snapshot "$src@$new" || fail snapshot
 rc=$TW_RUN/toweros/vm-backup.send
 rm -f "$rc"
 # incremental from base when there is one, else a full stream
-{ zfs send -w ${base:+-i "@$base"} "$src@$new"; echo $? > "$rc"; } | zfs recv -u -o readonly=on -o "$quiet" "$dst"
+{ zfs send -w ${base:+-i "@$base"} "$src@$new"; echo $? > "$rc"; } |
+	zfs recv -u -o readonly=on -o "$quiet" ${off:+-o encryption=off} "$dst"
 rrc=$?
 src_rc=$(cat "$rc" 2> /dev/null)
 rm -f "$rc"
+if [ "$rrc" != 0 ] && [ "$base" != "$(printf '%s\n' "$dst_snaps" | tail -n 1)" ]; then
+	why="$dst has nights after $base, the newest $src has, as after a rollback: $(aside)"
+fi
 # recv first: one that stops early (DST diverged or full) kills the send with SIGPIPE, a send rc that is not the cause
 [ "$rrc" = 0 ] || fail "recv rc $rrc (send rc ${src_rc:-?})"
 [ "$src_rc" = 0 ] || fail "send rc ${src_rc:-?}"
