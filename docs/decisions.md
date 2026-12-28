@@ -518,11 +518,14 @@ was host root, with every pool in reach.
 
    ```sh
    { sed -n -E -e "s/.*[[:space:]](file|path|dev)='(\/[^']*)'.*/\2/p" -e "s/.*[[:space:]]dir='(\/[^']*)'.*/\1\/./p" \
-       -e 's/.*<nvram[^>]*>(\/[^<]*)<.*/\1/p' /etc/libvirt/qemu/*.xml | while IFS= read -r p; do echo "$p"
-       [ ! -f "$p" ] || qemu-img info -U --backing-chain "$p" | sed -n 's/^image: //p'; done
+       -e 's/.*<nvram[^>]*>(\/[^<]*)<.*/\1/p' /etc/libvirt/qemu/*.xml
      ls -d /var/lib/libvirt/swtpm/*/tpm2; } 2> /dev/null | while IFS= read -r p; do d=${p%/*}
      while [ -n "$d" ]; do ls -ldL "$d" | grep -q '^d.\{8\}[xt]' || ls -ldL "$d"; d=${d%/*}; done; done | sort -u
    ```
+
+   It does not look under a qcow2 image: `qemu-img info -U -f qcow2 FILE` names its backing file, whose directories need
+   the same, and so on while that file is a qcow2 itself; never run it without `-f`, nor on a raw image, whose content is
+   the guest's: root's qemu-img would follow any path or network address a guest wrote there.
 
    A guest that one blocks does not start (QEMU or swtpm cannot open its path) until it is fixed, and an autostart
    guest that does not start fails the trial: bless holds every autostart guest running (its L8), so the new base
