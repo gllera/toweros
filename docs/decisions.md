@@ -524,10 +524,10 @@ was host root, with every pool in reach.
    ```
 
    It does not look under a qcow2 image: `qemu-img info -U -f qcow2 FILE` names its backing file, whose directories need
-   the same, and so on while that file is a qcow2 itself; never run it without `-f`, nor on a raw image, whose content is
-   the guest's: root's qemu-img would follow any path or network address a guest wrote there.
+   the same; ask that file in turn only where `backing file format:` says qcow2. Never run it without `-f`, nor on a raw
+   image, whose content is the guest's: root's qemu-img would follow any path or network address a guest wrote there.
 
-   A guest that one blocks does not start (QEMU or swtpm cannot open its path) until it is fixed, and an autostart
+   A guest that a directory blocks does not start (QEMU or swtpm cannot open its path) until it is fixed, and an autostart
    guest that does not start fails the trial: bless holds every autostart guest running (its L8), so the new base
    falls back at bless's 600 s deadline. Fix the directories on the fallback, then install that base again with
    `tower-config boot --base <id>` (tower-update refuses an id already on the stick).
