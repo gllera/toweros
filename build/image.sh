@@ -96,7 +96,10 @@ log "image: $APK_OK"
 
 # ---------------------------------------------------------------- 3 owner asserts (kern §5.4)
 step 3 "owner asserts"
-[ "$(stat -c %u:%g "$S/var/lib/chrony")" = 101:102 ] || die "var/lib/chrony is not 101:102: apk could not chown"
+# chrony's ids are the root's own: apk gives them in install order, so a module's package can move them
+CHRONY=$(awk -F: '$1 == "chrony" { print $3 }' "$S/etc/passwd"):$(awk -F: '$1 == "chrony" { print $3 }' "$S/etc/group")
+[ "$(stat -c %u:%g "$S/var/lib/chrony")" = "$CHRONY" ] ||
+	die "var/lib/chrony is not $CHRONY, chrony's in etc/passwd and etc/group: apk could not chown"
 [ "$(stat -c %u:%g "$S/etc/shadow")" = 0:42 ] || die "etc/shadow is not 0:42: apk could not chown"
 [ "$(stat -c %u:%g:%a "$S/usr/lib/qemu/qemu-bridge-helper")" = 0:36:4710 ] ||
 	die "usr/lib/qemu/qemu-bridge-helper is not 0:36 4710"

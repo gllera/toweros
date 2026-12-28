@@ -49,9 +49,9 @@
 #   hexof FILE             the file's bytes as space-separated 2-digit hex (od), one line
 #   fx_base_files DIR      what the base's policy reads (layer-checks.sh's base_* functions, check.sh's classes 3 to
 #                          15) as a real base holds it, into a fx_busybox_root DIR: the policy files from rootfs/ and
-#                          what the packages and image.sh make (/init, the chrony dir, a locked shadow, the bridge
-#                          helper, swtpm's CA dir). No runlevel lists in usr/share/toweros: base_runlevels skips without
-#                          them. Needs root
+#                          what the packages and image.sh make (/init, chrony's account and dir, a locked shadow,
+#                          the bridge helper, swtpm's CA dir). No runlevel lists in usr/share/toweros: base_runlevels
+#                          skips without them. Needs root
 #
 # Fixture roots (exported): TW_EFIVARS TW_SYS TW_PROC TW_RUN TW_DEV TW_ETC TW_STICK TW_VARLOG TW_KMSG TW_MODULES
 # TW_MODLOOP TW_HDDSRC, and TH_EFIVARS TH_STICK TH_SYS TH_RUN TH_VARLOG pointing at the same trees.
@@ -282,6 +282,8 @@ fx_base_files() { # DIR
 	printf 'root:*::0:::::\n' > "$1/etc/shadow" && chown 0:42 "$1/etc/shadow" && chmod 0640 "$1/etc/shadow" || return 1
 	[ -f "$1/etc/passwd" ] || printf 'root:x:0:0:root:/root:/bin/sh\n' > "$1/etc/passwd" || return 1
 	[ -f "$1/etc/group" ] || printf 'root:x:0:\nusers:x:100:\n' > "$1/etc/group" || return 1
+	echo 'chrony:x:101:102:chrony:/var/log/chrony:/sbin/nologin' >> "$1/etc/passwd" || return 1
+	echo 'chrony:x:102:' >> "$1/etc/group" || return 1
 	mkdir -p "$1/var/lib/swtpm-localca" && chown 36:34 "$1/var/lib/swtpm-localca" && chmod 0750 "$1/var/lib/swtpm-localca" ||
 		return 1
 	: > "$1/usr/lib/qemu/qemu-bridge-helper" && chown 0:36 "$1/usr/lib/qemu/qemu-bridge-helper" &&

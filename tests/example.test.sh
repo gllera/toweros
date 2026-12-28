@@ -358,6 +358,23 @@ fresh_neg; echo '::reboot:/sbin/reboot' >> "$W/neg/etc/inittab"
 check '(g) an inittab with ::reboot:' lcn 'inittab has a ::wait: or ::reboot: line'
 fresh_neg; chown 0:0 "$W/neg/var/lib/chrony"
 check '(g) the chrony dir at 0:0' lcn '/var/lib/chrony is not 101:102'
+# a module's package whose user comes first in the install order moves chrony's ids: the root's own passwd and group say
+# them
+chrony_ids() { # UID GID: chrony's account in $W/neg
+	sed "s/^chrony:x:[0-9]*:[0-9]*:/chrony:x:$1:$2:/" "$RF/etc/passwd" > "$W/neg/etc/passwd"
+	sed "s/^chrony:x:[0-9]*:/chrony:x:$2:/" "$RF/etc/group" > "$W/neg/etc/group"
+}
+fresh_neg; chrony_ids 102 103; chown 102:103 "$W/neg/var/lib/chrony"
+base_owners "$W/neg" > "$W/neg.out"
+check "(g) chrony at 102:103 in passwd and group, and its dir theirs: passes" eq "$?$(cat "$W/neg.out")" 0
+chown 101:102 "$W/neg/var/lib/chrony"
+check "(g) ...the dir at another's ids" lcn '/var/lib/chrony is not 102:103'
+chown 102:102 "$W/neg/var/lib/chrony"
+check "(g) ...the dir at another's gid" lcn '/var/lib/chrony is not 102:103'
+fresh_neg; sed '/^chrony:/d' "$RF/etc/passwd" > "$W/neg/etc/passwd"
+check '(g) a passwd without chrony, which chronyd runs as' lcn '/etc/passwd or /etc/group has no chrony'
+fresh_neg; rm -f "$W/neg/etc/group"; ln -s /etc/group "$W/neg/etc/group"
+check "(g) a group that is a link (the build host's would be read)" lcn '/etc/group is a link'
 fresh_neg; chown 0:0 "$W/neg/var/lib/swtpm-localca"
 check "(g) swtpm's CA dir at 0:0 (swtpm_setup, run as qemu, could not make a new vTPM's certificates)" \
 	lcn '/var/lib/swtpm-localca is not 36:34 750'

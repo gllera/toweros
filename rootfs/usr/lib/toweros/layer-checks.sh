@@ -69,10 +69,12 @@
 #                         two *Authentication; every Include is read (_bp_sshd)
 #   base_programs ROOT    (class 6) prep-xml.sh, tower-health, tower-update, tower-init, tower-config and layer-build
 #                         are executable files
-#   base_owners ROOT      (class 8) /var/lib/chrony 101:102, /etc/shadow 0:42 with root locked as root:*:: (its
-#                         fields 2 and 3 * and empty, as image.sh leaves them: layer.sh's layer_rec masks a live
-#                         shadow's root line so, toweros-early's hash set at boot), qemu-bridge-helper 0:36 4710,
-#                         /var/lib/swtpm-localca 36:34 750 (swtpm_setup, run as qemu, makes its CA there; R187)
+#   base_owners ROOT      (class 8) /var/lib/chrony chrony's uid:gid in ROOT's passwd and group (apk gives them in
+#                         install order: a module's package can move them), /etc/shadow 0:42 with root locked as
+#                         root:*:: (its fields 2 and 3 * and empty, as image.sh leaves them: layer.sh's layer_rec
+#                         masks a live shadow's root line so, toweros-early's hash set at boot), qemu-bridge-helper
+#                         0:36 4710, /var/lib/swtpm-localca 36:34 750 (swtpm_setup, run as qemu, makes its CA there;
+#                         R187)
 #   base_runlevels ROOT LISTDIR SERVICES   (class 9, R22) LISTDIR holds the base's runlevels and order.expect (the
 #                         format of config/'s; without LISTDIR/runlevels it does nothing): ROOT's copies in
 #                         usr/share/toweros/ are those; the links of etc/runlevels/ are LISTDIR/runlevels' and the
@@ -530,9 +532,17 @@ base_programs() (
 
 base_owners() (
 	r=$1 bad=0
-	for p in var/lib/chrony etc/shadow usr/lib/qemu/qemu-bridge-helper var/lib/swtpm-localca; do _bp_plain "$r" "$p" || bad=1; done
+	for p in var/lib/chrony etc/passwd etc/group etc/shadow usr/lib/qemu/qemu-bridge-helper var/lib/swtpm-localca; do
+		_bp_plain "$r" "$p" || bad=1
+	done
 	[ "$bad" = 0 ] || return 1
-	[ "$(stat -c %u:%g "$r/var/lib/chrony" 2> /dev/null)" = 101:102 ] || { echo "/var/lib/chrony is not 101:102"; bad=1; }
+	w=$(awk -F: '$1 == "chrony" { print $3; exit }' "$r/etc/passwd")
+	w=$w:$(awk -F: '$1 == "chrony" { print $3; exit }' "$r/etc/group")
+	case $w in
+	:* | *:) echo "/etc/passwd or /etc/group has no chrony, which chronyd runs as"; bad=1 ;;
+	*) [ "$(stat -c %u:%g "$r/var/lib/chrony" 2> /dev/null)" = "$w" ] ||
+		{ echo "/var/lib/chrony is not $w, chrony's in /etc/passwd and /etc/group"; bad=1; } ;;
+	esac
 	[ "$(stat -c %u:%g "$r/etc/shadow" 2> /dev/null)" = 0:42 ] || { echo "/etc/shadow is not 0:42"; bad=1; }
 	[ "$(stat -c %u:%g:%a "$r/usr/lib/qemu/qemu-bridge-helper" 2> /dev/null)" = 0:36:4710 ] ||
 		{ echo "qemu-bridge-helper is not 0:36 4710"; bad=1; }
