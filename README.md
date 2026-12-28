@@ -3,7 +3,9 @@
 towerOS turns a PC into a hypervisor. It boots from a USB stick and runs from RAM: an immutable Alpine 3.24 image,
 with ZFS for the disks and QEMU with libvirt for the VMs.
 
-- **The stick holds the system.** The disks hold your ZFS pools, the system's state and the files of each update.
+- **The stick holds the system,** and stays in the machine for good: the kernel's modules are read from it as they are
+  needed, and every change is written to it. The disks hold your ZFS pools, the system's state and the files of each
+  update.
 - **Every change is tried before it is kept.** A new version boots as a *trial*. If the machine runs well for nine
   minutes, a health check (*bless*) keeps it. Otherwise the machine reboots by itself, back into the version before.
 - **You describe your machine once,** in one file, `sites/<name>/system.conf`. After the first boot you change it on
@@ -36,7 +38,7 @@ build box (it needs `/dev/kvm` and Docker, and takes minutes), and keeps the res
 
 - **A build box:** x86_64 Linux with Docker, your user in the `docker` group, git, `ssh-keygen`, OpenSSL 1.1.1
   or later, and Python 3.12 or later (the standard library only). It needs the network (a build fetches Alpine's
-  packages; the first stick also builds an image) and disk: about 470 MB in `out/` for each build, and `cache/`, which
+  packages; the first stick also builds an image) and disk: about 230 MB in `out/` for each build, and `cache/`, which
   grows with each build's inputs. Nothing prunes either: delete old builds yourself.
 - **The machine:** x86_64 with UEFI and Secure Boot off (the stick's boot loader, systemd-boot, is unsigned), one wired
   NIC, a disk for the `nvme` pool, and optionally disks for the `hdd` pool. Updates need `hdd`: it holds their files
@@ -45,6 +47,7 @@ build box (it needs `/dev/kvm` and Docker, and takes minutes), and keeps the res
   `docs/operations.md`, "Not enough memory for a build"); the base itself runs from RAM too. It takes its time from NTS
   servers over TCP 4460 alone: on a network that blocks them it gets none, which `chronyc -n sources` shows (no server
   marked `^*`); then name servers it can reach in a `rootfs/etc/chrony/chrony.conf` of your site's.
+  Turn on Intel VT-x or AMD-V (also called SVM) in the firmware's setup: without it no VM can be defined.
 - **A USB stick** of 2 GiB or more, in a USB port of any version. towerOS looks for its stick on USB alone. To run it
   in a VM, attach the stick's image as a USB disk: from a SATA, SCSI, NVMe or virtio disk the kernel starts, but the
   boot never finishes.
@@ -52,11 +55,16 @@ build box (it needs `/dev/kvm` and Docker, and takes minutes), and keeps the res
 What the image does not ship:
 
 - **AMD microcode.** Only Intel's (`intel-ucode`) is loaded; an AMD CPU runs with the microcode its firmware has.
-  `amd_iommu=on` still works.
 - **Device firmware.** No firmware package is included. A NIC or a disk controller that needs a firmware file will not
   work until you add it under `sites/<name>/rootfs/lib/firmware/` (not `usr/lib/firmware/`, which the kernel does not
   read). The file reaches the machine with the next generation, and a driver reads it at boot, so use
   `tower-config boot`.
+- **Graphics firmware.** Two drivers need it: `radeon` (AMD's Radeon HD 2000 and later, to about 2015) and `xe`
+  (Intel's Arc B, Core Ultra 200V and 300). With such a GPU the screen freezes or goes black early in the boot. Keep the
+  driver off, `blacklist = radeon` (or `xe`) in `[kernel]` (section 2), and the plain console stays.
+- **A console on a serial port.** The console is the screen and a keyboard. On a machine with a serial port alone, use
+  ssh; or, for one boot, if the boot menu shows on that port, press `e` there, type `console=ttyS0,115200` and a space,
+  then Enter.
 
 ## 1. Make your own private copy
 
@@ -92,8 +100,8 @@ at least:
 
 Add the rest when you need it:
 
-- `[kernel]`: the IOMMU word (`intel_iommu=on` or `amd_iommu=on`), any CPU isolation, the drivers to keep off the
-  host; and `[passthrough]`.
+- `[kernel]`: `intel_iommu=on` for passthrough on Intel (AMD's IOMMU is on by itself), any CPU isolation, the drivers to
+  keep off the host; and `[passthrough]`.
 - `[zfs]`, and a `[pool NAME]` for each pool with its `scrub-day`.
   A pool besides `nvme` and `hdd` is imported only when its section says `import = yes`.
 - The modules: `samba`, `nfs`, `smartd` (your disks by `/dev/disk/by-id/`), `syslog-remote` (a log host),
@@ -137,6 +145,9 @@ sh build/provision.sh --seed ~/toweros-seed -o stick.img <id>
 sudo dd if=stick.img of=/dev/sdX bs=4M conv=fsync && rm stick.img  # /dev/sdX: your stick
 ```
 
+The console's keyboard is a US one: choose a password you can type on it. After logging in, `loadkeys de` (say) changes
+the layout until the next boot.
+
 Keep the seed out of git, and back it up: a stick made from another seed gives the host new keys and another
 password. `provision.sh` writes the stick image (mode 0600) from the builds in `out/`.
 
@@ -171,6 +182,7 @@ Log in as root, then:
 3. If the dry run passes, run the same command with `--yes` in place of `--dry-run`, then `reboot`.
 
 The next boot imports the pools and mounts the state. `tower-health once` reports how the host is doing.
+Its `smart` lines are for SATA and NVMe disks alone: a SAS disk has none.
 
 ### What persists
 
@@ -239,6 +251,9 @@ and the console fit (a SPICE console becomes VNC, virtio video VGA). It refuses 
 write: a machine type this QEMU does not have, another distribution's UEFI files (without them the guest loses its saved
 boot entries), Secure Boot with enrolled keys (the image has none) and more (`docs/design.md` §3.13). The disks' paths
 and the network it does not look at. Set `autostart` with `virsh autostart guest-a`.
+
+**A VM that starts with the host must have every disk and ISO on `nvme`.** Those VMs start before the other pools
+are imported: one with a disk on `hdd` stays off after each boot, and every update then fails its trial (section 6).
 
 ## 6. Update to a new base
 
@@ -324,6 +339,10 @@ running `ss -t -K state established dport = 2049`: when the host does not reboot
   goes on. A host whose base predates these checks gets them only through `tw deploy` (`UPGRADING.md`).
 - **A trial you have not rebooted into yet** gives way when the base you install is newer than its own: tower-update
   installs over it and says so (`superseding the untried trial …`); any other pending trial refuses before the build.
+- **To go back after an update was kept,** run `tower-config boot --base <id>` with the id of the base before
+  (`tower-config status` lists it), then `tower-reboot`: your settings as they are now, on the old base, as a trial. The
+  second change after the update can drop the old base from the stick; `tower-update <id>` then installs it again from
+  `/mnt/hdd/backups/toweros/`.
 - **A stick made before generations** (one without `site/`) cannot take a base with generations: make a new stick
   (section 4). **Do not run tower-update on a machine booted from an old stick:** its tower-update would install the
   base with none of your settings, a trial that can only fail (`UPGRADING.md`).
