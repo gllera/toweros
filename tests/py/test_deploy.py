@@ -21,6 +21,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from towerdev import __main__ as tw_main
 from towerdev import deploy, extension
 
 REPO = Path(__file__).resolve().parents[2]
@@ -462,6 +463,11 @@ class Deploy(unittest.TestCase):
                 self.assertEqual(err, "\ntw deploy: interrupted: nothing installed on root@192.0.2.10; rerun tw deploy "
                                       "(it replaces a half-made copy)\n")
                 self.assertEqual(self.calls(), [])  # no tower-update
+
+    def test_tw_help_has_the_whole_synopsis(self):
+        synopsis = deploy.USAGE.removeprefix("usage: tw ").rstrip()
+        self.assertIn("  %s " % synopsis, tw_main.USAGE)
+        self.assertIn("#   tw %s " % synopsis, (REPO / "tools/tw").read_text())
 
     # ---------------------------------------------------------------- --reboot and --resume (R196)
     def boot_states(self):

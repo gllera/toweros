@@ -21,7 +21,7 @@ USAGE = """usage: tw COMMAND [ARGS…]
   compare-roots [--strict] OLD NEW ALLOW        two rootfs.cpio.zst under an allow file (root; --strict: entry by entry)
   build [--site NAME] [--inputs-from ID | --fetch] [--local]   the image build (build.sh runs it)
   fetch [--upstream-only] ID                    the build's fetch stage, in the builder container
-  deploy HOST ID [--reboot | --resume]          copy and install a build (tower-update); --reboot: then reboot, wait for bless
+  deploy HOST ID [--reboot [--hibernate GUEST]… | --resume]   install a build (tower-update); --reboot: reboot, wait for bless
   boot-test [--keep | --check] [REV]            the template boots, inits, updates and blesses (QEMU, KVM, Docker)
 """
 USAGE += extension.attr("USAGE", "")  # a fork's own commands, one line each (towerdev.local)

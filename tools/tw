@@ -6,8 +6,8 @@
 #   tw compare-roots [--strict] OLD NEW ALLOW       two images' roots under an allow file (tools/compare-roots.sh; root;
 #                                                   --strict: the archives entry by entry too)
 #   tw build …, tw fetch …                          the image build (build.sh runs it) and its fetch (in the builder)
-#   tw deploy HOST ID [--reboot | --resume]         a build copied to the host, then its tower-update (README §6);
-#                                                   --reboot: then tower-reboot, and the wait for its bless
+#   tw deploy HOST ID [--reboot [--hibernate GUEST]… | --resume]   a build copied to the host, then its tower-update
+#                                                   (README §6); --reboot: then tower-reboot, and the wait for its bless
 #   tw boot-test [--keep | --check] [REV]           the template boots, inits, updates and blesses (QEMU, KVM)
 #   (tw --help lists them, and a fork's own: tools/towerdev/extension.py)
 # Runs `python3 -m towerdev COMMAND ARGS…`, one interpreter per call: towerdev/__main__.py checks the version first
