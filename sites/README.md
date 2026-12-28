@@ -197,15 +197,15 @@ Optional.
 
 | Key | Need | Card | Type | Default | What it does |
 |---|---|---|---|---|---|
-| `cmdline` | optional | one | `words` | none | Extra kernel command-line words, for example Intel's IOMMU switch (`intel_iommu=on`; AMD's IOMMU is on by itself) and CPU isolation. They go first on the image's boot command line (its `cmdline` file), before the base's own words. |
+| `cmdline` | optional | one | `words` | none | Extra kernel command-line words, for example Intel's IOMMU switch (`intel_iommu=on`; AMD's IOMMU is on once the firmware's setting is) and CPU isolation. They go first on the image's boot command line (its `cmdline` file), before the base's own words. |
 | `blacklist` | optional | one | `words` | none | Kernel modules to keep from loading: one `blacklist WORD` line each in `/etc/modprobe.d/site.conf`. It does not hold for a module the base loads by name at boot (`/usr/share/toweros/bootstrap-modules`), the USB host controllers' drivers among them: a controller for a guest goes in `[passthrough] ids`. |
 
 The CPUs run at the `performance` governor, which favours speed over idle power. A word here cannot change that: the
 base's own `cpufreq.default_governor=performance` comes after yours, and the kernel keeps the last. To use another, one
 that a CPU's `scaling_available_governors` lists, write its name into each
 `/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` at every boot. For that, a module of yours with `[service
-local]` and `runlevel = default` starts the base's `local` service, which runs your executable files
-`/etc/local.d/*.start`.
+local]` and `runlevel = default` starts the base's `local` service, which runs a file of yours as
+`/etc/local.d/governor.start`, once a [perms](#perms) line makes it executable (`0755 /etc/local.d/governor.start`).
 
 ### [passthrough]
 
@@ -325,7 +325,8 @@ makes when nfs is enabled; on a machine set up before enabling it, make it once 
 nvme/sys/nfs`, or nfs refuses to start.
 
 The exports are yours to manage at run time. While nfs runs, write them into `/var/lib/nfs/shares.exports`, a line for
-each folder as in any `/etc/exports`, then run `rc-service nfs reload`:
+each folder as in any `/etc/exports`, then run `rc-service nfs reload`. A client's users write as their own ids, its
+root as `nobody`:
 
 ```
 /mnt/hdd/media 192.0.2.0/24(rw,no_subtree_check)
@@ -347,14 +348,16 @@ Samba with guest access and no shares of its own. Its Samba packages come with t
 named `nvme`. Samba is in no runlevel: the pool import starts it.
 
 The shares are yours to manage at run time. Write them into `/var/lib/samba/shares.conf`, as in any `smb.conf`, then
-run `rc-service samba reload`; `testparm -s` finds the mistakes. A guest acts as the user `nobody`, who must be allowed
-into the folder. An `account` logs in once you give it a password on the machine, with `smbpasswd -a NAME`.
+run `rc-service samba reload`; `testparm -s` finds the mistakes. An `account` logs in once you give it a password on the
+machine, with `smbpasswd -a NAME`. In this example guests and accounts both write, as the group `users`: give it the
+folder, with `chgrp users /mnt/hdd/media` and `chmod 775 /mnt/hdd/media`.
 
 ```
 [media]
 path = /mnt/hdd/media
 read only = no
 guest ok = yes
+force group = users
 ```
 
 Samba serves SMB on port 445 alone: smbd runs, nmbd does not, and NetBIOS (137 to 139) is off. A Windows client finds
