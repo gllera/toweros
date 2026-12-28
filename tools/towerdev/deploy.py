@@ -465,14 +465,14 @@ def main(argv, *, root=None):
     if have != sorted(FILES):
         return refuse("%s holds %s, not exactly the seven files tower-update takes (%s)"
                       % (base, " ".join(have), " ".join(FILES)))
-    if subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=base, stdout=subprocess.DEVNULL,
-                      stderr=subprocess.PIPE).returncode != 0:
-        return refuse("%s does not pass sha256sum -c SHA256SUMS" % base)
-
-    sums = (base / "SHA256SUMS").read_bytes()
-    target = "%s/%s" % (dest, bid)
-    tmp = target + ".tmp"
     try:
+        if subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=base, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE).returncode != 0:
+            return refuse("%s does not pass sha256sum -c SHA256SUMS" % base)
+
+        sums = (base / "SHA256SUMS").read_bytes()
+        target = "%s/%s" % (dest, bid)
+        tmp = target + ".tmp"
         r = ssh(host, PROBE.format(dest=dest, t=target, names=" ".join(sorted(FILES))), sums, capture=True)
         rc, state = r.returncode, r.stdout.decode(errors="replace").strip() if r.returncode == 0 else ""
         if state not in ("notzfs", "same", "differ", "partial", "none"):

@@ -464,6 +464,20 @@ class Deploy(unittest.TestCase):
                                       "(it replaces a half-made copy)\n")
                 self.assertEqual(self.calls(), [])  # no tower-update
 
+    def test_an_interrupt_during_the_local_check_says_nothing_installed(self):
+        real = subprocess.run
+
+        def run(argv, *a, **kw):
+            if argv[0] == "sha256sum":
+                raise KeyboardInterrupt
+            return real(argv, *a, **kw)
+
+        with mock.patch.object(deploy.subprocess, "run", run):
+            rc, out, err = self.run_deploy()
+        self.assertEqual(rc, 130)
+        self.assertIn("interrupted: nothing installed on root@192.0.2.10", err)
+        self.assertEqual(self.host_tree(), [])
+
     def test_tw_help_has_the_whole_synopsis(self):
         synopsis = deploy.USAGE.removeprefix("usage: tw ").rstrip()
         self.assertIn("  %s " % synopsis, tw_main.USAGE)
