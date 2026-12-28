@@ -172,7 +172,10 @@ layer_hidden() {
 	done | LC_ALL=C sort -u | LC_ALL=C _lh_m=$_lh_m awk '
 		BEGIN {
 			n = split(ENVIRON["_lh_m"], l, "\n")
-			for (i = 1; i <= n; i++) if (split(l[i], f, " ") >= 2 && f[1] !~ /^#/) ds[f[2]] = f[1]
+			for (i = 1; i <= n; i++) if (split(l[i], f, " ") >= 2 && f[1] !~ /^#/) {
+				sub(/\/+$/, "", f[2])
+				ds[f[2]] = f[1]
+			}
 		}
 		{
 			mp = ""

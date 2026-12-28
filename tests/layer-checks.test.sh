@@ -585,6 +585,12 @@ echo x | site_file var/log/foobar
 lb > "$T/o" 2> "$T/e"
 check 'under two mountpoints: one NOTE, the deepest' eq "$?:$(LC_ALL=C sort "$T/e")" "0:$(hidden /var/log/foo/seed.log nvme/sys/foo /var/log/foo
 hidden /var/log/foobar nvme/sys/log /var/log)"
+# a site's own state-mounts may end a mountpoint in a slash, which mount takes
+smbase; mksite
+printf 'nvme/sys/log /var/log/\n' > "$B/usr/share/toweros/state-mounts"
+echo x | site_file var/log/seed.log
+lb > "$T/o" 2> "$T/e"
+check 'a mountpoint written with a slash at its end: the NOTE' eq "$?:$(cat "$T/e")" "0:$(hidden /var/log/seed.log nvme/sys/log /var/log)"
 # nfs mounts its own, which is in no state-mounts
 smbase; mksite
 echo x | site_file var/lib/nfs/shares.exports
